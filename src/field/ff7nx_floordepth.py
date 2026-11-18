@@ -247,8 +247,25 @@ HOLE_FIELDS = {
     # the same shadow, some by only a few IDs. Same treatment as games_2 /
     # mds7pb_1, around this ledge: the main floor is the low road (plane 4);
     # the rows sit at y = 8 mod 16 (grid).
-    'mds6_1': {'plane': 4.0, 'box': (-96, 16, 72, 168), 'grid': (0, 8),
-               'ffnx_bias': True, 'pad': 28.0},
+    # BUILD 918 (hardware 11-17): the raised slab's left part, layer-1 art
+    # with no depth at field x -48..32, y -72..24, let a low-road shadow
+    # (Cloud behind the slab, by the pole) and his foot show on its top.
+    # Second box over it; and there the leg guard ignores leg points the
+    # walkmesh itself hides ('occluded_legs': the ray to the point meets the
+    # raised slab first) -- a foot behind the slab is MEANT to go under it.
+    'mds6_1': {'plane': 4.0, 'box': (-96, 16, 72, 168),
+               'boxes': [(-48, 32, -72, 24)], 'occluded_legs': True,
+               # BUILD 920 (hardware 11-18): 918 left a 1-2 unit wedge at the
+               # slab's top-left corner, carved 3 units clear of low-road leg
+               # points just past its edge; Cloud's shadow and foot showed
+               # there. Each leg point's own texel stays protected; the
+               # clearance around it is one pixel here.
+               'leg_carve': 0.34,
+               # BUILD 921 (hardware 11-18): the face's strip next to the
+               # lower road (x -5..0, within EDGE_KEEP of it) still showed
+               # Cloud's foot and shadow from behind the slab
+               'face_boxes': [(-8, 4, -30, 12)],
+               'grid': (0, 8), 'ffnx_bias': True, 'pad': 28.0},
 }
 
 
@@ -1105,6 +1122,99 @@ def _texels(R, o, zoom, tris, gx, gy, plane=0.0):
     return cls.reshape(sh), hi.reshape(sh), lo.reshape(sh)
 
 
+def _first_hit(R, o, zoom, tris, gx, gy):
+    """BUILD 918: camera depth of the nearest walkmesh triangle along the
+    ray through each screen point (inf: none)"""
+    Ri = np.linalg.inv(R)
+    b = np.einsum('ij,j->i', Ri, -o)
+    D = np.einsum('ij,nj->ni', Ri, np.stack(
+        [gx.ravel() / zoom, gy.ravel() / zoom, np.ones(gx.size)], 1))
+    v0 = tris[:, 0]
+    e1 = tris[:, 1] - v0
+    e2 = tris[:, 2] - v0
+    first = np.full(len(D), np.inf)
+    for i in range(len(tris)):
+        p = np.cross(D, e2[i])
+        det = np.einsum('nj,j->n', p, e1[i])
+        ok = np.abs(det) > 1e-9
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tv = b - v0[i]
+        u = np.einsum('nj,j->n', p, tv) * inv
+        q = np.cross(tv, e1[i])
+        w = np.einsum('nj,j->n', D, q) * inv
+        t = np.einsum('j,j->', q, e2[i]) * inv
+        hit = ok & (u >= -1e-3) & (w >= -1e-3) & (u + w <= 1.001) & (t > 0)
+        first = np.where(hit & (t < first), t, first)
+    return first.reshape(np.shape(gx))
+
+
+OCC_MARGIN = 6.0                # BUILD 918: a leg point this far behind the
+                                # walkmesh along its ray is hidden by it
+OCC_REACH = 3.0                 # ... measured from the nearest hit this close
+
+
+def _drop_occluded_legs(R, o, zoom, tris, boxes, lsx, lsy, ldep,
+                        reach=None):
+    """BUILD 918: leg points inside `boxes` that the walkmesh itself hides
+    (the ray meets a triangle OCC_MARGIN nearer) leave the leg guard"""
+    keep = np.ones(lsx.shape, bool)
+    step = 0.5
+    for x0, x1, y0, y1 in boxes:
+        sel = (lsx >= x0) & (lsx < x1) & (lsy >= y0) & (lsy < y1)
+        if not sel.any():
+            continue
+        xs = np.arange(x0, x1, step) + step / 2
+        ys = np.arange(y0, y1, step) + step / 2
+        gx, gy = np.meshgrid(xs, ys)
+        f = _first_hit(R, o, zoom, tris, gx, gy)
+        # the slab's vertical face is not walkmesh: a ray just past its top
+        # edge meets nothing, yet the point behind it is hidden. The nearest
+        # hit within OCC_REACH units stands in for it.
+        from scipy import ndimage as ND
+        r_ = int(round((OCC_REACH if reach is None else reach) / step))
+        f = ND.grey_erosion(np.where(np.isfinite(f), f, 1e9),
+                            size=(2 * r_ + 1, 2 * r_ + 1))
+        ix = np.clip(((lsx[sel] - x0) / step).astype(int), 0, len(xs) - 1)
+        iy = np.clip(((lsy[sel] - y0) / step).astype(int), 0, len(ys) - 1)
+        hidden = ldep[sel] > f[iy, ix] + OCC_MARGIN
+        idx = np.nonzero(sel)[0]
+        keep[idx[hidden]] = False
+    return lsx[keep], lsy[keep], ldep[keep]
+
+
+def _face_mask(cfg, R, o, zoom, tris, gx, gy):
+    """BUILD 921: screen points inside cfg['face_boxes'] whose ray meets no
+    walkmesh -- a raised slab's vertical face, which is not walkmesh"""
+    ins = np.zeros(np.shape(gx), bool)
+    for x0, x1, y0, y1 in cfg.get('face_boxes', ()):
+        ins |= (gx >= x0) & (gx < x1) & (gy >= y0) & (gy < y1)
+    if not ins.any():
+        return ins
+    gx, gy = np.asarray(gx, float), np.asarray(gy, float)
+    out = np.zeros(np.shape(gx), bool)
+    out[ins] = ~np.isfinite(_first_hit(R, o, zoom, tris, gx[ins], gy[ins]))
+    return out
+
+
+def _face(cfg, R, o, zoom, tris, gx, gy, cls, hi):
+    """BUILD 921 (mds6_1, hardware 11-18). _texels keeps a walkmesh hole
+    within EDGE_KEEP of the main floor as floor art, so the strip of the
+    slab's face next to the lower road (x -5..0) kept Cloud's foot and
+    shadow from behind the slab in front of it. Inside cfg['face_boxes'] a
+    hole is the face: an object hiding the main-floor shadow behind it."""
+    face = _face_mask(cfg, R, o, zoom, tris, gx, gy)
+    if not face.any():
+        return cls, hi
+    Ri = np.linalg.inv(R)
+    b = np.einsum('ij,j->i', Ri, -o)
+    D = np.einsum('ij,nj->ni', Ri, np.stack(
+        [np.ravel(gx) / zoom, np.ravel(gy) / zoom, np.ones(np.size(gx))], 1))
+    ts = ((cfg.get('plane', 0.0) - 11.0 - b[2]) / D[:, 2]).reshape(np.shape(gx))
+    cls = np.where(face, np.maximum(cls, 1), cls)
+    hi = np.where(face & (ts > 0), np.minimum(hi, ts - HOLE_BIAS), hi)
+    return cls, hi
+
+
 def _texels_cons(R, o, zoom, tris, gx, gy, half, plane=0.0):
     """_texels, with `hi` the NEAREST shadow depth anywhere in the texel
     (centre and four corners, +-half units), not only at its centre.
@@ -1209,8 +1319,19 @@ def _plan_holes_once(name, sec1, sec5, sec9):
             users[(pg_, int(round(u / UV_CELL)), int(round(v / UV_CELL)))].add(o_)
     plist = t0 = t1 = None
     datas = {}
-    x0, x1, y0, y1 = cfg['box']
+    boxes = [tuple(cfg['box'])] + [tuple(b_) for b_ in cfg.get('boxes', ())]
     lsx, lsy, ldep = _legs(R, o, zoom, tris)
+    if cfg.get('occluded_legs'):
+        lsx, lsy, ldep = _drop_occluded_legs(
+            R, o, zoom, tris, boxes[1:], lsx, lsy, ldep,
+            reach=cfg.get('occ_reach'))
+    if cfg.get('face_boxes'):
+        # BUILD 921: a leg point that projects onto the slab's face (a hole
+        # in a face box) is a lower-road body behind the slab -- a body on
+        # the slab stands above its top edge, one in front is nearer than
+        # any copy and never counts. Out of the guard.
+        on = _face_mask(cfg, R, o, zoom, tris, lsx, lsy)
+        lsx, lsy, ldep = lsx[~on], lsy[~on], ldep[~on]
     solid = {}                  # BUILD 846: (x, y) -> texels inside cfg['solid']
 
     def l2_opaque(xy, n, blended=False):
@@ -1270,7 +1391,8 @@ def _plan_holes_once(name, sec1, sec5, sec9):
     for i in range(n1):
         r = bytearray(s9[f1 + i * REC:f1 + (i + 1) * REC])
         x, y = struct.unpack_from('<hh', r, 2)
-        if (not (x0 <= x < x1 and y0 <= y < y1) or r[26] or r[28]
+        if (not any(bx0 <= x < bx1 and by0 <= y < by1
+                    for bx0, bx1, by0, by1 in boxes) or r[26] or r[28]
                 or struct.unpack_from('<h', r, 24)[0] != 4095
                 or spots[(x, y)] != 1):
             keep.append(bytes(r))
@@ -1282,6 +1404,7 @@ def _plan_holes_once(name, sec1, sec5, sec9):
         cls, hi, lo = _texels_cons(R, o, zoom, tris, gx, gy, 8.0 / n,
                                    cfg.get('plane', 0.0))
         cls, hi, lo, solid[(x, y)] = _solid(cfg, R, o, zoom, gx, gy, cls, hi, lo)
+        cls, hi = _face(cfg, R, o, zoom, tris, gx, gy, cls, hi)
         hi = _ffnx_shift(cfg, A, B, _deep(cfg, gx, gy, hi))
         obj = cls > 0
         need = obj & np.isfinite(hi)       # texels a floor shadow lies behind
@@ -1350,7 +1473,7 @@ def _plan_holes_once(name, sec1, sec5, sec9):
                     # (dilated by LEG_CARVE units) instead of refusing the
                     # band -- the same guard, applied per texel
                     cut = _dilate(legs_at(x, y, n, idv),
-                                  max(1, int(round(LEG_CARVE * n / 16))))
+                                  max(1, int(round(cfg.get('leg_carve', LEG_CARVE) * n / 16))))
                     rest = mask & ~cut
                     if rest.any() and rest.sum() < mask.sum():
                         return solve(rest, False)
@@ -1466,7 +1589,8 @@ def _plan_holes_once(name, sec1, sec5, sec9):
         for j in range(n2):
             rr = s9[f2 + j * REC:f2 + (j + 1) * REC]
             xy = struct.unpack_from('<hh', rr, 2)
-            if not (x0 <= xy[0] < x1 and y0 <= xy[1] < y1):
+            if not any(bx0 <= xy[0] < bx1 and by0 <= xy[1] < by1
+                       for bx0, bx1, by0, by1 in boxes):
                 continue
             fr[xy].append(rr)
         for (x, y), lst in sorted(fr.items()):
@@ -1533,7 +1657,7 @@ def _plan_holes_once(name, sec1, sec5, sec9):
                 if legs_hidden(x, y, n, mask, idv):
                     if carve:
                         cut = _dilate(legs_at(x, y, n, idv),
-                                      max(1, int(round(LEG_CARVE * n / 16))))
+                                      max(1, int(round(cfg.get('leg_carve', LEG_CARVE) * n / 16))))
                         rest = mask & ~cut
                         if rest.any() and rest.sum() < mask.sum():
                             return fsolve(rest, False)

@@ -146,6 +146,7 @@ import ff7nx_cargowait
 import ff7nx_winwait
 import ff7nx_lighttile
 import ff7nx_tunnelgate
+import ff7nx_bridgefan
 import ff7nx_langfields
 import ff7nx_forcelang
 import ff7nx_chunkparallax
@@ -203,6 +204,7 @@ import ff7nx_bandbake
 import ff7nx_beamhd
 import ff7nx_bgscr60
 import ff7nx_shake60
+import ff7nx_fade60
 import ff7nx_wishift
 import ff7nx_specks
 import ff7nx_floorclip
@@ -225,6 +227,7 @@ import ff7nx_destrobe
 import ff7nx_floordepth
 import ff7nx_laserhd
 import ff7nx_halohd
+import ff7nx_lightshd
 import ff7nx_hillfix
 import ff7nx_edgeaa
 import ff7nx_difix
@@ -11235,6 +11238,18 @@ def _build_flevel(archive_path, chunks, field_files, romfs, log,
                else None)
     if sh_line:
         log(sh_line)
+    # BUILD 921. Scripted fades (FADE, NFADE) at their 30 fps pace at 60:
+    # FFNx divides the fade speed by the frame multiplier; this halves the
+    # literal operand in the script, the same integer divide. zz4's white-out
+    # had cut Lucrecia's "Stay back!". See ff7nx_fade60.
+    fd_stats = (ff7nx_fade60.apply_to_flevel(
+        archive, payloads,
+        encode=lambda raw: _encode_field_cached(archive, raw), log=log)
+        if field_60() else None)
+    fd_line = (ff7nx_fade60.summarise(fd_stats) if fd_stats is not None
+               else None)
+    if fd_line:
+        log(fd_line)
     # BUILD 618z. Stray bright specks removed by hand (las4_3). See
     # ff7nx_specks.
     sp_stats = ff7nx_specks.apply_to_flevel(
@@ -11373,6 +11388,15 @@ def _build_flevel(archive_path, chunks, field_files, romfs, log,
     hh_line = ff7nx_halohd.summarise(hh_stats)
     if hh_line:
         log(hh_line)
+    # BUILD 917. sininb35's flickering lamps: the FX pages are truecolor
+    # but Cosmos's frames keep the 1997 outlines; each frame's light is
+    # re-shaped from the HD lamps under it. See ff7nx_lightshd.
+    lh2_stats = ff7nx_lightshd.apply_to_flevel(
+        archive, payloads,
+        encode=lambda raw: _encode_field_cached(archive, raw), log=log)
+    lh2_line = ff7nx_lightshd.summarise(lh2_stats)
+    if lh2_line:
+        log(lh2_line)
     # BUILD 710. hill / hill2: the 1997 edge texels Cosmos does not paint
     # keyed (the airship's floating squares, the horizon's steps), Cosmos's
     # soft edge blended toward the sky, and the sky's top row continued
@@ -11488,6 +11512,15 @@ def _build_flevel(archive_path, chunks, field_files, romfs, log,
     tg_line = ff7nx_tunnelgate.summarise(tg_stats)
     if tg_line:
         log(tg_line)
+    # BUILD 916. mtnvl3 (the Lifestream's Mt. Nibel memory): the boys' walks
+    # to the bridge foot grazed an 8-triangle fan vertex, so the second boy
+    # could stick and the scene waited for ever. See ff7nx_bridgefan.
+    bf_stats = ff7nx_bridgefan.apply_to_flevel(
+        archive, payloads,
+        encode=lambda raw: _encode_field_cached(archive, raw), log=log)
+    bf_line = ff7nx_bridgefan.summarise(bf_stats)
+    if bf_line:
+        log(bf_line)
 
     # ------------------------------------------ DEPTH-1 RESOLUTION LIFT
     # BUILD 618v: now really dead last among the page passes (see the note
@@ -14070,7 +14103,7 @@ MAIN_ONLY_ENV = frozenset((
     'SEVENTH_NX_VOICE_MESSAGE_STUB',   # ff7nx_voice  diagnostic empty cave
     'SEVENTH_NX_VOICE_DUCK',     # ff7nx_voice   BGM level under speech
     'SEVENTH_NX_VOICE_GAIN',     # ff7nx_voice   voice playback gain
-    'SEVENTH_NX_VOICE_FOREIGN',  # ff7nx_voice   second-window line: defer/drop
+    'SEVENTH_NX_VOICE_FOREIGN',  # ff7nx_voice   second-window line: second/defer/drop
     'SEVENTH_NX_VOICE_BURST',    # ff7nx_voice   same-tick burst: first/last
     'SEVENTH_NX_VOICE_CLOSE',    # ff7nx_voice   window close: play/stop
     'SEVENTH_NX_VOICE_TRIGGER',  # ff7nx_voice   publish on dialog/state
@@ -19484,9 +19517,12 @@ def apply_echo_voice(sdout, dump, plan, log=lambda *_: None, produced=()):
     # conversation cutting itself off -- and leaving the default at a setting
     # that has not been played is how a regression hides. The other two remain
     # one ExeFS-only rebuild away.
+    # BUILD 917: `second` (the default) plays that line at once on a second
+    # player, as FFNx plays one voice per window (tin_1's "Barret!!", zz4's
+    # "Stay back!"); `defer` is the build 446-916 hold.
     foreign = os.environ.get('SEVENTH_NX_VOICE_FOREIGN', '').strip().lower()
-    if foreign not in ('replace', 'defer', 'drop'):
-        foreign = 'defer'
+    if foreign not in ('replace', 'defer', 'drop', 'second'):
+        foreign = 'second'
     # Which line wins when several windows publish in ONE script tick, before
     # the service has built anything. `first` is the default: chrin_1b's three
     # grunts answer Reno simultaneously from three entities, only the first is
@@ -19555,7 +19591,8 @@ def apply_echo_voice(sdout, dump, plan, log=lambda *_: None, produced=()):
             battle_probability=_echo_battle_percent(plan),
             battle_text=_echo_battle_text(plan),
             allow_foreign_field_replace=(foreign == 'replace'),
-            defer_foreign_play=(foreign == 'defer'),
+            defer_foreign_play=(foreign in ('defer', 'second')),
+            second_slot=(foreign == 'second'),
             stop_on_close=(close == 'stop'),
             publish_on_dialog_change=(trigger == 'dialog'),
             first_in_burst_wins=(burst == 'first'),
@@ -19668,6 +19705,12 @@ def apply_echo_voice(sdout, dump, plan, log=lambda *_: None, produced=()):
         log('  SEVENTH_NX_VOICE_FOREIGN=replace -- a line opened on a second '
             'window takes over from one that is still playing. This was the '
             'default until build 460 and is no longer the tested path')
+    elif report.get('second_slot'):
+        log('  BUILD 917: a line opened on a second window while one is '
+            'speaking plays at once on a second voice player (FFNx plays '
+            'one per window), stops when its window closes, and presses OK '
+            'when it ends with Auto on. SEVENTH_NX_VOICE_FOREIGN=defer '
+            'holds it until the first ends, as before')
     elif report.get('defer_foreign_play'):
         log('  a line opened on a second window while one is speaking is HELD '
             'until the first ends. This is the default: it is what every '

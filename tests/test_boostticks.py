@@ -228,7 +228,8 @@ WNAMES = {FP.WORLD_HOUSE[0]: '666ddd', FP.WORLD_HOUSE[1]: '6656a4',
 
 
 def _run_world(mult, step=0, debt=1, flag=0, state=None, divisor=60.0,
-               st=None, tap=None, land=0, exitflag=0):
+               st=None, tap=None, land=0, exitflag=0, mode=1,
+               menu_at=None):
     mem = E.Mem()
     mem.write(FP.BOOST_MULT, struct.pack('<i', mult))
     mem.write(FP.CTX_GOT, struct.pack('<Q', CTX_HOST))
@@ -250,6 +251,8 @@ def _run_world(mult, step=0, debt=1, flag=0, state=None, divisor=60.0,
         s32(mem, FP.WORLD_TAP_COUNT, tap)
     s32(mem, FP.WORLD_LAND_STATE, land)
     s32(mem, FP.WORLD_EXIT_FLAG, exitflag)
+    s32(mem, FP.WORLD_MODE, mode)
+    s32(mem, FP.WORLD_MENU_FLAG, 0)
     calls = []
     skips = []
 
@@ -261,6 +264,15 @@ def _run_world(mult, step=0, debt=1, flag=0, state=None, divisor=60.0,
             mem.write(CTX_HOST + 0x10, struct.pack('<I', esp + 4))
             if fn == FP.WORLD_UPDATE:
                 mem.write(CTX_HOST, struct.pack('<I', 0x77))
+                n = [c[0] for c in calls].count('74db8c')
+                if g32(mem, FP.WORLD_MODE) == 2:     # 0x74FCF3, fade done
+                    if g32(mem, FP.WORLD_MENU_FLAG) == 0:
+                        s32(mem, FP.WORLD_MENU_FLAG, 1)
+                    else:
+                        s32(mem, FP.WORLD_MENU_FLAG, 0)
+                        s32(mem, FP.WORLD_MODE, 1)
+                elif menu_at is not None and n == menu_at:
+                    s32(mem, FP.WORLD_MODE, 2)       # triangle (0x74EA48)
                 if state is not None:
                     skips.append(struct.unpack('<Q', mem.read(
                         state + FP.WORLD_STATE_SKIP, 8))[0])
@@ -525,3 +537,22 @@ def test_icon_site_and_part_fit():
     assert FP.ICON_SITE == 0x10E0C8C and FP.ICON_FN == 0x10F3A90
     words = FP.build_icon_cave(CAVE, lambda i: CAVE + 4 * i)
     assert len(words) * 4 <= 96
+
+
+def test_world_menu_press_in_an_extra_survives_to_the_tail():
+    # 917: the press lands in the first extra (mode -> 2); no more extras
+    # run, the stock tick (not emulated here) finds the fade done
+    mem, cpu, calls, end, _b, s = _run_world(3, menu_at=1)
+    assert [c[0] for c in calls].count('74db8c') == 1
+    assert end == FP.WORLD_UPDATE and _esp(mem) == s
+    assert g32(mem, FP.WORLD_MODE) == 2
+    assert g32(mem, FP.WORLD_MENU_FLAG) == 0
+    assert g32(mem, FP.WORLD_DRAW_FLAG) == 1
+
+
+def test_world_no_extras_during_menu_fade_or_return():
+    mem, cpu, calls, end, _b, s = _run_world(3, mode=2)
+    assert calls == [] and end == FP.WORLD_UPDATE and _esp(mem) == s
+    assert g32(mem, FP.WORLD_DRAW_FLAG) == 1
+    mem, cpu, calls, end, _b, s = _run_world(3, mode=2, state=STATE)
+    assert calls == [] and end == FP.WORLD_UPDATE

@@ -56,7 +56,7 @@ import numpy as np
 
 # BUILD 671: in flevel.lgp's key (build.py), so a fast build cannot keep an
 # archive made by an older reading.
-VERSION = 859
+VERSION = 919
 OFF_ENV = 'SEVENTH_NX_NO_PAL_AUTO'
 ONLY_ENV = 'SEVENTH_NX_PAL_AUTO_ONLY'
 SKIP_ENV = 'SEVENTH_NX_PAL_AUTO_SKIP'
@@ -68,7 +68,12 @@ ALIGN_TOL = 0.03          # alignment residual, fraction of the brightness span
 ALIGN_MIN = 0.85          # frames may miss a few states (aligned by brightness)
 MIN_CORR = 0.15           # Cosmos frame vs the state's 1x render, per page
 MUL_SHIFT = 6             # MPPAL / MPPAL2 multiply: c * m >> 6 (eals_1 fit)
-EXCLUDE = frozenset()     # fields reviewed and refused by hand
+# fields reviewed and refused by hand. BUILD 919: las4_42 belongs to
+# ff7nx_halohd (620k4, hardware-approved: halo + highlights redrawn and cut
+# along the pyramids). Converting its highlight here first rewrote shade2's
+# script, so halohd found no pattern and the halo stayed 1x (build log
+# 11-18: "halo hd las4_42: script pattern found 0 times").
+EXCLUDE = frozenset({'las4_42'})
 # BUILD 671. ADPAL / MPPAL2 (E9 / EA) read their R operand's bank from the
 # HIGH nibble of the third bank byte (x86 0x61B1BC: get_value(5, 8); bank
 # index 5 = byte 3 >> 4, 0x60F750). Kujata's table (and this module before
@@ -492,15 +497,19 @@ def lattice(sec0, uses, dead=(), signed=False):
 
     BUILD 716: signed=True reads the variable as a signed byte, for an
     ADPAL brightness that wraps through 0 (junonr1: 0, MINUS 1 -> 255 ..
-    0xF6, PLUS back to 0 is -10..0). Only wrapping PLUS/MINUS and ==/!=
-    comparisons qualify, so the signed reading is exact."""
+    0xF6, PLUS back to 0 is -10..0). Only wrapping PLUS/MINUS/INC/DEC and
+    ==/!= comparisons qualify, so the signed reading is exact."""
     s = sec0
     if signed:
         for o, kind, k in uses:
             if kind in ('plus', 'minus') and s[o] not in (0x85, 0x87):
                 raise ValueError('signed lattice: saturating op %02X' % s[o])
-            if kind in ('inc', 'dec'):
-                raise ValueError('signed lattice: INC/DEC')
+            # BUILD 917: INC / DEC (0x95 / 0x97) wrap like PLUS / MINUS
+            # (ff7nx_ticksim), so they qualify too: sininb31/33's lamps
+            # step 0, DEC -> 255 .. 0xFD, INC back (-3..0, Cosmos's 4
+            # frames) and 0 .. 0xF9 (-7..0, its 8 frames)
+            if kind in ('inc', 'dec') and s[o] not in (0x95, 0x97):
+                raise ValueError('signed lattice: saturating op %02X' % s[o])
             if kind in ('ifl', 'ifr') and s[o + 4] not in (0, 1):
                 raise ValueError('signed lattice: comparison %d' % s[o + 4])
     sv = _sv if signed else (lambda x: x)

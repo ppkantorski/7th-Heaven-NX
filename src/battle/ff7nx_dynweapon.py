@@ -514,11 +514,21 @@ def repoint(target, bucket, vanilla, manifest, cache_dir,
 # all 705 Echo-S fields). The chibi set gives it a second part on the chest
 # bone, `2 CAHF CAHF1`, and CAHF1's .rsd names her staff -- dynamic or not --
 # so the flower girl wears her weapon on her back before she has picked one
-# up. The vanilla bone is `1 CAHF`. Every bone of these models is put back to
-# exactly the parts VANILLA names on it, whatever else the mod's file changes;
-# the extra .rsd stays in the archive, named by nothing.
+# up.
+#
+# BUILD 919 (a user's report, 11-18: "with Ninostyle HD (chibi off) Aerith is
+# completely invisible in md8_2"). 708 put every bone back to the parts
+# VANILLA names on it. Ninostyle HD's cahc.hrc names its own parts (AUGA,
+# AUGC, AUGE, ...), none of them vanilla's, so every bone lost every part.
+# Now only a part whose .rsd draws a WEAPON mesh is dropped: the staff mesh
+# both Ninostyle sets use for her back (AUGD1 -- chibi CAHF1 and HD AUGC1),
+# or any Dynamic Weapons range name (MARKER). Every other part stays, whatever
+# the mod calls it.
 SCENE_WEAPONLESS = {
     'cahc.hrc': 'md8_2, Aerith with her flower basket (modify_earithf)',
+}
+SCENE_WEAPON_MESHES = {
+    'cahc.hrc': frozenset({'AUGD1'}),
 }
 
 
@@ -534,25 +544,45 @@ def _bone_parts(blob):
     return out
 
 
+def _part_mesh(token, bucket, vanilla):
+    """The PLY stem (upper case) a part's .rsd draws, or None."""
+    low = token.decode('ascii', 'replace').lower() + '.rsd'
+    src = bucket[low][0] if low in bucket else vanilla.get(low)
+    if not src:
+        return None
+    try:
+        with open(src, 'rb') as f:
+            m = _RE_PLY.search(f.read())
+    except OSError:
+        return None
+    return m.group(2).decode('ascii', 'replace').upper() if m else None
+
+
+def _is_weapon_part(token, meshes, bucket, vanilla):
+    mesh = _part_mesh(token, bucket, vanilla)
+    return bool(mesh) and (mesh in meshes or
+                           mesh.lower().startswith(MARKER))
+
+
 def strip_scene_weapons(target, bucket, vanilla, cache_dir,
                         log=lambda *_: None, models=None):
     """
-    Each SCENE_WEAPONLESS model with every bone back to its vanilla parts.
+    Each SCENE_WEAPONLESS model without the parts that draw a weapon mesh
+    (BUILD 919; see SCENE_WEAPON_MESHES).
 
-    Returns (new bucket, number of models rewritten). A model the mods do not
-    replace is vanilla already and is left alone.
+    Returns (new bucket, number of models rewritten). A model with no weapon
+    part is left alone.
     """
     models = SCENE_WEAPONLESS if models is None else models
     bucket = dict(bucket)
     done = 0
     for low, why in sorted(models.items()):
-        if low not in bucket or low not in vanilla:
+        if low not in bucket:
             continue
+        meshes = SCENE_WEAPON_MESHES.get(low, frozenset())
         try:
             with open(bucket[low][0], 'rb') as f:
                 blob = f.read()
-            with open(vanilla[low], 'rb') as f:
-                stock = _bone_parts(f.read())
         except OSError:
             continue
         lines = blob.split(b'\n')
@@ -561,11 +591,9 @@ def strip_scene_weapons(target, bucket, vanilla, cache_dir,
             m = _RE_BONE.match(ln)
             if not m or i < 3:
                 continue
-            bone = lines[i - 3].strip().lower()
-            if bone not in stock:
-                continue
             toks = _RE_TOKEN.findall(m.group(2))
-            keep = [t for t in toks if t.upper() in stock[bone]]
+            keep = [t for t in toks
+                    if not _is_weapon_part(t, meshes, bucket, vanilla)]
             if len(keep) == len(toks):
                 continue
             dropped += [t.decode('ascii', 'replace') for t in toks

@@ -795,6 +795,46 @@ def test_the_flap_leaves_every_other_model_alone():
         assert w.slot8(F.SL_MOUTH_REQ) == 0
 
 
+def _two_windows(b_playing):
+    """BUILD 920, tin_1: the manager (model 5) on window 1 is the first
+    voice slot; Tifa (model 1) opened window 0, voiced on slot B."""
+    w = World(archive=['mouth_aaaa_2'], voice_bss=VOICE_BSS, model_id=1,
+              eye_idx=3)
+    w.gset32(F.G_GAME_OBJECT, 0xABCDEF01)
+    w.mem.setu(w.bss + F.HDR_SPEAKER, 0, 4)
+    w.mem.setu(w.bss + F.HDR_SPEAKER + 0, 1 + 1, 1)
+    w.mem.setu(w.bss + F.HDR_SPEAKER + 1, 5 + 1, 1)
+    w.mem.setu(VOICE_BSS + F.VOICE_PLAYER_OFF, 0x900D0000, 8)
+    w.mem.setu(VOICE_BSS + F.VOICE_OWNER_OFF, 1, 4)
+    w.mem.setu(VOICE_BSS + F.VOICE_B_OFF + F.VOICE_PLAYER_OFF,
+               0x900E0000 if b_playing else 0, 8)
+    w.mem.setu(VOICE_BSS + F.VOICE_B_OFF + F.VOICE_OWNER_OFF, 0, 4)
+    return w
+
+
+def test_slot_b_moves_the_mouth_of_its_own_window():
+    w = _two_windows(True)
+    seen = set()
+    for _ in range(8):
+        w.set_esp(w.esp)
+        assert w.run() == F.BLINK_RESUME
+        seen.add(w.slot8(F.SL_MOUTH_REQ))
+    assert seen == {0, F.MOUTH_FLAP_INDEX}, seen
+    # Tifa's line over: the manager's voice does not move HER mouth
+    w = _two_windows(False)
+    for _ in range(8):
+        w.set_esp(w.esp)
+        w.run()
+        assert w.slot8(F.SL_MOUTH_REQ) == 0
+
+
+def test_voice_offsets_agree_with_the_voice_runtime():
+    import ff7nx_voice as V
+    assert F.VOICE_OWNER_OFF == V.VOICE_OWNER_OFF
+    assert F.VOICE_B_OFF == V.VOICE_B_OFF
+    assert F.VOICE_PAGE_OFF == V.VOICE_PAGE_OFF
+
+
 def test_a_scripted_mouth_index_outranks_the_flap():
     w = _speaking(['mouth_aaaa_3'])
     w.set_slot8(F.SL_MOUTH_SCRIPT, 3)
@@ -978,7 +1018,9 @@ def test_the_speak_cave_records_the_aside_pages_and_window():
     w = _tagged_world(4, 0x40, [TIFA_LINE] * 4, tag={3: 0xC1},
                       pages={3: 0b10}, window=2)
     assert w.run('speak') == F.SPEAK_RESUME
-    assert w.mem.u(w.bss + F.HDR_SPEAKER, 4) == 5
+    # BUILD 920: the speaker lands in its window's byte
+    assert w.mem.u(w.bss + F.HDR_SPEAKER + 2, 1) == 5
+    assert w.mem.u(w.bss + F.HDR_SPEAKER, 2) == 0
     assert w.mem.u(w.bss + F.HDR_ASIDE, 4) == (2 << 8) | 0b10
     # an old tag without PAGE_MARK, and an untagged line: no aside page
     w = _tagged_world(4, 0x40, [TIFA_LINE] * 4, tag={3: 0xC1}, window=2)

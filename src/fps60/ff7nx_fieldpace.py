@@ -872,6 +872,9 @@ WORLD_STATE_SKIP = 40                       # 855g: 1 = this extra skips 0x75079
 # 0x75079D's other 0x766417 caller [0xE28CC0] == 1).
 WORLD_LAND_STATE = 0xE3A86C
 WORLD_EXIT_FLAG = 0xE28CC0
+WORLD_MODE = 0xE045E4                       # 917: 1 roam, 2 menu fade (0x74FBEC)
+WORLD_MODE_MENU = 2
+WORLD_MENU_FLAG = 0xE045EC                  # 917: 1 = tail swaps to the menu
 WORLD_STATE_TICK = 24
 WORLD_STATE_EXTRA = 32                      # 855e: 1/2 while extras run
 WORLD_STATE_BYTES = 48
@@ -1074,6 +1077,17 @@ def build_world_boost_cave(_entry, addr, budget, state=None):
     if state is None:
         a.emit(MRS_CNTPCT | 21)
     a.label('loop')
+    # 917: no extra while world_mode is 2 (the fade to / back from the
+    # menu). The tick that finds the fade done sets [0xE045EC] = 1 and
+    # world_main_loop's tail (0x74C118) swaps to the menu module; the
+    # NEXT tick, finding it 1, fades back in (mode 1, flag 0). An extra
+    # that opened the menu was undone by the following tick in the same
+    # frame, before the tail looked: the party menu never opened at 3x.
+    AC.mov32(a, 0, WORLD_MODE)
+    a.emit(A.bl(a.pc(), TRANSLATE))
+    a.emit(A.ldr(8, 0, 0))
+    a.emit(A.cmp_imm(8, WORLD_MODE_MENU))
+    a.bcond('done', A.EQ)
     # 855c: an extra starts only when it is expected to finish in budget
     a.emit(MRS_CNTPCT | 8)
     a.emit(A.sub_reg64(8, 8, 21))

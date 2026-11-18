@@ -3168,6 +3168,7 @@ def _register_input_tweaks():
 
 
 ANALOG_GROUP = 'analog-360'
+FORCELANG_GROUP = 'force-english'      # == ff7nx_forcelang.GROUP
 ANALOG_DIAG_ENV = 'SEVENTH_NX_ANALOG_DIAG'
 # BUILD 869: the same cave also carries "Stick moves relative to the screen".
 # The group is on when either option is; these two say which parts it has.
@@ -6049,6 +6050,11 @@ def main():
                  # a controller input disabled. Opt-in only, by name or by
                  # the checkbox.
                  - {AUTORUN_GROUP, NOCHEATS_GROUP}
+                 # BUILD 921: Force English is a Settings > Languages
+                 # choice, not a frame-rate fix. Left in, every 60 FPS
+                 # build forced English (1.1.5), and every Full 30 FPS
+                 # build aborted on it, shipping no frame-rate patches.
+                 - {FORCELANG_GROUP}
                  - set(SCALER_GROUPS) - set(NEW_UNTESTED))
         # `--legacy --enable-all` is the confirmed baseline command, and under
         # the old assigning behaviour that combination dropped 'legacy' (its

@@ -57,7 +57,7 @@ HERE = nxpaths.ROOT
 
 # Shown in the header, nearest the title. Single source of truth --
 # anything else that needs it should import this rather than repeat it.
-VERSION = '1.1.5'
+VERSION = '1.1.6'
 sys.path.insert(0, HERE)
 
 import build  # noqa: E402

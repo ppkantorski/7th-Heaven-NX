@@ -171,7 +171,10 @@ SPEAK_FROM_OFF = 0x70
 # move to. Reading it is the whole coupling between the two features; without
 # a base the lip flap is not emitted at all.
 VOICE_PLAYER_OFF = 0x000
+VOICE_OWNER_OFF = 0x010               # ff7nx_voice: u32, the first slot's window
 VOICE_PAGE_OFF = 0x240                # ff7nx_voice: u8[256] page per window
+VOICE_B_OFF = 0x2B0                   # ff7nx_voice: BUILD 917 slot B (player +0,
+                                      # owner +0x10) -- test_voice_second_slot
 ASIDE_PAGES = 7                       # ff7nx_speakers.MASK_PAGES
 PAGE_MARK = (0x30, 0x27)              # ff7nx_speakers.PAGE_MARK, "PG"
 MOUTH_FLAP_INDEX = 2                  # the open mouth the 10 sets ship
@@ -268,7 +271,12 @@ MAX_MODELS = 32
 SLOT_BYTES = 64
 
 HDR_FLAP = 0x00                       # u32, voice lip-flap phase counter
-HDR_SPEAKER = 0x04                    # u32, model id being voiced, or 0xFF
+# BUILD 920: one byte per dialogue window (ids 0..3), model + 1 of who
+# opened it, 0 = nobody. It was one u32 for the whole field -- the LAST
+# window's opener -- so with two voiced windows at once (tin_1: the manager
+# on window 1, Tifa's "Barret!!" on window 0, voice slot B) only one mouth
+# could ever move, and only while the first voice slot played.
+HDR_SPEAKER = 0x04                    # u8[4]
 HDR_GSCRATCH = 0x08                   # u32, guest address of the 0x100 block
 HDR_GCALL = 0x0C                      # u32, guest address of the call frame
 HDR_ESP = 0x10                        # u32, guest ESP to put back
@@ -795,13 +803,30 @@ def build_blink_cave(cave, addr, bss, load_entry, mload_entry,
     a.emit(A.ldrb(26, 20, SL_MOUTH_SCRIPT))
     a.cbnz(26, 'have_mouth')
     if voice_bss is not None:
-        a.emit(A.ldr(9, 24, HDR_SPEAKER))
+        # BUILD 920: each voice slot moves the mouth of whoever opened ITS
+        # window -- the first slot (owner window) with the aside rule below,
+        # slot B (a second window speaking at the same time) without it
         a.emit(A.add_imm(10, 23, 1))
+        AC.bss_ptr(a, 27, voice_bss)
+        a.emit(A.ldr64(9, 27, VOICE_PLAYER_OFF))
+        a.cbz64(9, 'try_b')
+        a.emit(A.ldr(9, 27, VOICE_OWNER_OFF))
+        a.emit(A.and_mask(9, 9, 2))
+        a.emit(A.add_reg64(9, 24, 9))
+        a.emit(A.ldrb(9, 9, HDR_SPEAKER))
+        a.emit(A.cmp_reg(9, 10))
+        a.bcond('a_hit', A.EQ)
+        a.label('try_b')
+        a.emit(A.ldr64(9, 27, VOICE_B_OFF + VOICE_PLAYER_OFF))
+        a.cbz64(9, 'have_mouth')
+        a.emit(A.ldr(9, 27, VOICE_B_OFF + VOICE_OWNER_OFF))
+        a.emit(A.and_mask(9, 9, 2))
+        a.emit(A.add_reg64(9, 24, 9))
+        a.emit(A.ldrb(9, 9, HDR_SPEAKER))
         a.emit(A.cmp_reg(9, 10))
         a.bcond('have_mouth', NE)
-        AC.bss_ptr(a, 27, voice_bss + VOICE_PLAYER_OFF)
-        a.emit(A.ldr64(9, 27, 0))
-        a.cbz64(9, 'have_mouth')
+        a.b('flap')
+        a.label('a_hit')
         # BUILD 858: a page of the box the tag marks as an aside -- the
         # voice runtime's page counter for the speaking window says which
         # page is up -- does not move the mouth
@@ -1074,7 +1099,12 @@ def build_speak_cave(cave, addr, bss, out=None):
     a.label('speaker')
     a.emit(A.add_imm(26, 25, 1))
     a.label('store')
-    a.emit(A.str_(26, 24, HDR_SPEAKER))
+    # BUILD 920: into the byte of this window (HDR_ASIDE bits 8..15)
+    a.emit(A.ldr(9, 24, HDR_ASIDE))
+    a.emit(A.lsr(9, 9, 8))
+    a.emit(A.and_mask(9, 9, 2))
+    a.emit(A.add_reg64(9, 24, 9))
+    a.emit(A.strb(26, 9, HDR_SPEAKER))
     a.emit(A.ldr(9, A.SP, SPEAK_FROM_OFF))
     a.cbnz(9, 'ask_out')
     _epilogue(a, SPEAK_ORIG, SPEAK_RESUME, restore_esp=False)

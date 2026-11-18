@@ -54,7 +54,7 @@ import struct
 import numpy as np
 
 OFF_ENV = 'SEVENTH_NX_NO_EDGE_AA'
-VERSION = 'edgeaa-896'
+VERSION = 'edgeaa-918'
 K = 3
 WIN = 7
 CONTRAST = 40.0
@@ -85,6 +85,18 @@ LINE_GAIN = 2.8        # ... and weight (a straight line keeps its darkness at t
 WOOD_WARM = 22.0        # R - B of the stakes
 WOOD_LUM = 100.0
 # field -> {'layer': n, 'boxes': [(x0, y0, x1, y1) field units]}
+# BUILD 918 (hardware 11-17, mds6_1 by the pole): with the black outline
+# gone the stakes still had the 1997 16-texel grid in their SHAPE -- every
+# slanted side a row of small steps ("teeth", "sharkfins"). The silhouette
+# is straightened: the stake mask's signed distance is averaged ALONG each
+# edge's own direction (+-STRAIGHT_SIGMA px, gaussian), so a straight side
+# stays where it is and its steps average out, while the stake's width
+# (across the edge) is untouched. Only texels whose side of the edge flips,
+# and a one-pixel coverage ring on the new edge, are repainted -- from the
+# wood on one side and the backdrop on the other.
+STRAIGHT_SIGMA = 6.0
+STRAIGHT_FLIP = 6.0       # a repainted texel must move this far (0..255)
+
 TARGETS = {
     # the two runs of stakes across the bottom slab's crack
     'mds6_1': {'layer': 2, 'boxes': [(-200, 224, -32, 280),
@@ -378,6 +390,56 @@ def fix_outlines(C, valid, inbox, reach=3.0, far_lo=3.5, far_hi=7.0, drop=12.0, 
     return out, valley|edge|speck, valley|speck
 
 
+def straighten(C, valid, inbox, sig=STRAIGHT_SIGMA):
+    """(out, changed): the stakes' stepped sides made straight (BUILD 918)."""
+    from scipy import ndimage as ND
+    S = objects(C, valid)
+    S = ND.binary_closing(S, structure=np.ones((3, 3))) & valid
+    d = (ND.distance_transform_edt(S)
+         - ND.distance_transform_edt(~S)).astype(np.float32)
+    d1 = ND.gaussian_filter(d, 1.5)
+    gy, gx = np.gradient(d1)
+    gn = np.hypot(gx, gy) + 1e-6
+    tx, ty = -gy / gn, gx / gn
+    H, W = d.shape
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    L = int(sig)
+    acc = np.zeros_like(d)
+    wsum = 0.0
+    for s_ in range(-L, L + 1):
+        wt = float(np.exp(-0.5 * (s_ / (sig / 1.5)) ** 2))
+        acc += wt * ND.map_coordinates(d, [yy + s_ * ty, xx + s_ * tx],
+                                       order=1, mode='nearest')
+        wsum += wt
+    ds = acc / wsum
+    S2 = ds > 0
+    alpha = np.clip(ds + 0.5, 0, 1)[..., None]
+
+    def fill(src):
+        wgt = src.astype(np.float32)
+        out = np.zeros_like(C)
+        todo = np.ones(src.shape, bool)
+        for sg in (1.0, 2.0, 3.5):
+            gw = ND.gaussian_filter(wgt, sg)
+            f = np.stack([ND.gaussian_filter(C[..., i] * wgt, sg)
+                          for i in range(3)], -1) / np.maximum(gw, 1e-4)[..., None]
+            ok = todo & (gw > 0.05)
+            out[ok] = f[ok]
+            todo &= ~ok
+        return out, ~todo
+    wood, wok = fill(S & S2 & (d > 0.5))
+    back, bok = fill(valid & ~S & ~S2 & (d < -0.5))
+    a2 = alpha[..., 0]
+    # a side with no source texel in reach (the canvas edge) is never mixed in
+    have = (wok | (a2 <= 0)) & (bok | (a2 >= 1))
+    zone = inbox & valid & have & ((S != S2) | (np.abs(ds) < 0.75))
+    mix = alpha * wood + (1 - alpha) * back
+    ch = zone & (np.abs(mix - C).max(-1) > STRAIGHT_FLIP)
+    out = C.copy()
+    out[ch] = mix[ch]
+    return out, ch
+
+
 def plan(name, sec9):
     """(new section 9, info) -- raises on any doubt."""
     from scipy import ndimage as ND
@@ -423,7 +485,10 @@ def plan(name, sec9):
         fy = org[1] + (yy + 0.5) / K
         inbox = (fx >= bx0) & (fx < bx1) & (fy >= by0) & (fy < by1)
         out, ch, valley = fix_outlines(C, valid, inbox)
-        ch &= own >= 0
+        out, ch2 = straighten(out, valid, inbox)          # BUILD 918
+        info['straight'] = info.get('straight', 0) + int(
+            (ch2 & (own >= 0)).sum())
+        ch = (ch | ch2) & (own >= 0)
         info['outline'] = info.get('outline', 0) + int((valley & (own >= 0)).sum())
         enc = ES._enc(out)
         blocks = {}

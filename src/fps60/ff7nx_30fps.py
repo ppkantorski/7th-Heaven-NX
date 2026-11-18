@@ -59,6 +59,7 @@ FIELD_60_ONLY = frozenset((
 SAME_AT_ANY_RATE = frozenset((
     'tifa-slots', 'phoenix-camera', 'r-summons',
     'analog-360', 'no-autorun', 'no-cheats', 'movie-fps',
+    'force-english',                        # BUILD 921
 ))
 
 # The battle dispatcher, camera-wait and battle-move caves take the battle
@@ -356,7 +357,8 @@ def rate_tables(rate, want, exe_gated, nso_gated, widescreen=False,
     if rate == 'stock':
         # Original FPS: only what is not a frame-rate patch. Nothing in
         # ff7_en, nothing in battle.lgp.
-        keep = want & {'analog-360', 'no-autorun', 'no-cheats', 'movie-fps'}
+        keep = want & {'analog-360', 'no-autorun', 'no-cheats', 'movie-fps',
+                       'force-english'}           # BUILD 921
         dropped = sorted(want - keep)
         if dropped:
             log('rate stock: frame-rate groups left out: %s'

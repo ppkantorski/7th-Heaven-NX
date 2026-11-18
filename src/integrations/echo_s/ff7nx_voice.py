@@ -586,6 +586,31 @@ VOICE_STALL_TICKS = CNTPCT_HZ // 10     # 100 ms without a service tick
 # in the VOICE_PAGE dead tail, no new BSS.
 VOICE_PAUSE_T0_OFF = VOICE_PAGE_OFF + 88      # u64 HOST_TICK_NOW at pause
 VOICE_PAUSED_OFF = VOICE_PAGE_OFF + 96        # u32 1 = our renderer paused
+# BUILD 917. A SECOND VOICE SLOT, FOR A LINE OPENED ON ANOTHER WINDOW.
+# ===================================================================
+# FFNx plays one voice per window. This runtime had one player, and a line
+# on a second window waited behind the first (`defer_foreign_play`):
+#
+#   tin_1  win1 d47 the middle manager talking; win0 d48 Tifa "Barret!!"
+#          -> her clip played only when his ended (hardware 11-17)
+#   zz4    win1 d6  Vincent "Lucrecia!!"; win2 d7 Lucrecia "Stay back!"
+#          -> superseded by her next line before his ended: never heard
+#
+# The waiting line now starts at once on slot B: its own NativeOggPlayer,
+# real-time deadline stop (every clip is staged LOOPSTART), stopped when
+# its window closes or a new line opens on that window, and -- as FFNx
+# does for every window -- one OK press when it ends naturally with Auto
+# on (through the same input cave, after the same delay). No ducking, no
+# lip flap, no ASK: those stay with the first slot. The block reuses the
+# first slot's head layout (player +0, deadline +8, owner +0x10, command
+# +0x14, key +0x20) so the same helpers drive it, in VOICE_PAGE's dead
+# tail (window ids are 0..3), no new BSS.
+VOICE_B_OFF = VOICE_PAGE_OFF + 112             # 0x40 bytes, 0x2B0..0x2F0
+VOICE_B_AUTO_OFF = 0x18                        # u32, relative: may press OK
+VOICE_B_WAIT_OFF = 0x1C                        # u32, relative: press countdown
+VOICE_B_BYTES = 0x40
+assert VOICE_PAUSED_OFF + 4 <= VOICE_B_OFF
+assert VOICE_B_OFF + VOICE_B_BYTES <= VOICE_PAGE_OFF + 0x100
 RENDERER_RESUME_VTBL_OFF = 0x48
 RENDERER_PAUSE_VTBL_OFF = 0x50
 WORKER_HEAD_HOOK = 0x3474               # loop head, player mutex held
@@ -1623,7 +1648,8 @@ def _build_message_command_cave(cave, addr, scratch, forced_name=None,
                                 hold_until_window_close=False,
                                 resume_instruction=MESSAGE_ORIG,
                                 resume_address=MESSAGE_HOOK + 4,
-                                resume_call_target=None):
+                                resume_call_target=None,
+                                second_slot=False):
     """Observe MESSAGE transitions and publish a command for FIELD_HOOK.
 
     This is intentionally the old transition reader with all NativeOggPlayer
@@ -1798,6 +1824,17 @@ def _build_message_command_cave(cave, addr, scratch, forced_name=None,
     a.label('closing')
     if not publish_commands:
         a.b('update')
+    if second_slot:
+        # BUILD 917: slot B's window closing ends its line and its press
+        a.emit(A.ldr(8, 24, VOICE_B_OFF + VOICE_OWNER_OFF))
+        a.emit(A.cmp_reg(8, 26))
+        a.bcond('closing_not_b', A.NE)
+        a.emit(A.str_(A.WZR, 24, VOICE_B_OFF + VOICE_B_WAIT_OFF))
+        a.emit(A.ldr64(9, 24, VOICE_B_OFF + VOICE_PLAYER_OFF))
+        a.cbz64(9, 'closing_not_b')
+        a.emit(A.movz(8, VOICE_CMD_STOP))
+        a.emit(A.str_(8, 24, VOICE_B_OFF + VOICE_PENDING_CMD_OFF))
+        a.label('closing_not_b')
     # Do not let an unrelated window close interrupt the active speaker or
     # erase another window's not-yet-consumed PLAY command.  OWNER is
     # zero-filled with the rest of BSS, so it is meaningful only while an
@@ -2557,6 +2594,114 @@ def _check_voice_gain(voice_gain):
     return voice_gain
 
 
+def _emit_second_slot(a, voice_gain, auto_delay_frames):
+    """BUILD 917: one service tick of slot B (see VOICE_B_OFF). X19 is the
+    scratch; X20..X22 are the service's own saved registers and free here.
+    `auto_delay_frames` None: no OK press (Auto off)."""
+    a.emit(A.add_imm64(21, 19, VOICE_B_OFF))
+    a.emit(A.ldr64(20, 21, VOICE_PLAYER_OFF))
+    a.cbz64(20, 'b_idle')
+    a.emit(A.ldr(8, 20, 0x98))
+    a.emit(A.cmp_imm(8, 1))
+    a.bcond('b_completed', A.EQ)
+    a.emit(A.cmp_imm(8, 8))
+    a.bcond('b_end', A.EQ)                      # stopping
+    a.emit(A.ldr(8, 21, VOICE_PENDING_CMD_OFF))
+    a.emit(A.cmp_imm(8, VOICE_CMD_STOP))
+    a.bcond('b_stop', A.EQ)
+    _emit_deadline_stop(a, 20, 21, 'b_end', VOICE_DEADLINE_OFF,
+                        voice_gain=voice_gain)
+    a.b('b_end')
+    a.label('b_stop')
+    # STOP stays published until state 1, so `b_completed` knows it was
+    # cut, not finished, and makes no press
+    a.emit(0x1E2703E0)                          # fmov s0, wzr
+    a.emit(_mov64(0, 20))
+    a.emit(A.bl(a.pc(), OGG_VOLUME))
+    _emit_native_stop_async(a, 20)
+    a.b('b_end')
+    a.label('b_completed')
+    _emit_native_task_join(a, 20)
+    a.emit(_mov64(0, 20))
+    a.emit(A.bl(a.pc(), OGG_DELETE))
+    a.emit(A.str64(A.XZR, 21, VOICE_PLAYER_OFF))
+    a.emit(A.ldr(8, 21, VOICE_PENDING_CMD_OFF))
+    a.cbnz(8, 'b_clear')                        # cut: no press
+    if auto_delay_frames is not None:
+        a.emit(A.ldr(8, 21, VOICE_B_AUTO_OFF))
+        a.cbz(8, 'b_end')
+        a.emit(A.movz(8, auto_delay_frames + 1))
+        a.emit(A.str_(8, 21, VOICE_B_WAIT_OFF))
+    a.b('b_end')
+    a.label('b_idle')
+    a.emit(A.ldr(8, 21, VOICE_PENDING_CMD_OFF))
+    a.emit(A.cmp_imm(8, VOICE_CMD_PLAY))
+    a.bcond('b_create', A.EQ)
+    a.cbnz(8, 'b_clear')                        # STOP with no player
+    if auto_delay_frames is not None:
+        a.emit(A.ldr(8, 21, VOICE_B_WAIT_OFF))
+        a.cbz(8, 'b_end')
+        a.emit(A.cmp_imm(8, 1))
+        a.bcond('b_count', A.NE)
+        # the press: through the input cave's one-shot, only when the
+        # first slot is not using it (its own countdown or press)
+        a.emit(A.ldr(9, 19, VOICE_AUTO_OK_PENDING_OFF))
+        a.cbnz(9, 'b_end')
+        a.emit(A.movz(9, 1))
+        a.emit(A.str_(9, 19, VOICE_AUTO_OK_PENDING_OFF))
+        a.emit(A.str_(A.WZR, 21, VOICE_B_WAIT_OFF))
+        a.b('b_end')
+        a.label('b_count')
+        a.emit(A.sub_imm(8, 8, 1))
+        a.emit(A.str_(8, 21, VOICE_B_WAIT_OFF))
+    a.b('b_end')
+    a.label('b_create')
+    a.emit(A.str_(A.WZR, 21, VOICE_B_WAIT_OFF))
+    _emit_ogg_preflight(a, 21, 'b_clear')
+    a.emit(A.movz(0, PLAYER_ALLOC_BYTES))
+    a.emit(A.bl(a.pc(), MALLOC))
+    a.cbz64(0, 'b_clear')
+    a.emit(_mov64(20, 0))
+    _emit_player_name_copy(a, 20, 21)
+    a.emit(_mov64(0, 20))
+    a.emit(A.bl(a.pc(), OGG_CTOR))
+    a.emit(A.ldr64(8, 20, 0x60))
+    a.cbz64(8, 'b_delete')
+    a.emit(A.str64(20, 21, VOICE_PLAYER_OFF))
+    a.emit(_mov64(0, 20))
+    a.emit(A.movz(1, 0))
+    a.emit(A.bl(a.pc(), OGG_PLAY))
+    _emit_host_deadline(a, 20, 21, VOICE_DEADLINE_OFF)
+    a.emit(A.fmov_s_imm(0, voice_gain))
+    a.emit(_mov64(0, 20))
+    a.emit(A.bl(a.pc(), OGG_VOLUME))
+    a.b('b_clear')
+    a.label('b_delete')
+    a.emit(_mov64(0, 20))
+    a.emit(A.bl(a.pc(), OGG_DELETE))
+    a.label('b_clear')
+    a.emit(A.str_(A.WZR, 21, VOICE_PENDING_CMD_OFF))
+    a.label('b_end')
+    if auto_delay_frames:
+        # BUILD 920 (zz4, hardware 11-18): the first slot's Auto press waits
+        # while slot B still speaks. Vincent's "Lucrecia!!" ends first, his
+        # press let his script run on into FADE + MAPJUMP, and Lucrecia's
+        # "Stay back!" (window 2, slot B) was cut at "Stay...". The press
+        # (VOICE_AUTO_OK_PENDING at 1 = fire on the next input pass) is
+        # pushed back to 2 each tick B's player lives; the first slot's own
+        # countdown brings it to 1 again, and it fires the tick after B is
+        # gone. Only the first slot waits: B's own press never waits for the
+        # first slot (tin_1's "Barret!!" closes while the manager talks).
+        a.emit(A.ldr64(9, 21, VOICE_PLAYER_OFF))
+        a.cbz64(9, 'b_done')
+        a.emit(A.ldr(8, 19, VOICE_AUTO_OK_PENDING_OFF))
+        a.emit(A.cmp_imm(8, 1))
+        a.bcond('b_done', A.NE)
+        a.emit(A.movz(8, 2))
+        a.emit(A.str_(8, 19, VOICE_AUTO_OK_PENDING_OFF))
+        a.label('b_done')
+
+
 def _build_field_clocked_voice_service(cave, addr, scratch,
                                        retain_completed=False,
                                        voice_gain=VOICE_GAIN_DEFAULT,
@@ -2572,7 +2717,8 @@ def _build_field_clocked_voice_service(cave, addr, scratch,
                                        defer_foreign_play=True,
                                        replay_guard=False,
                                        stream_once=True,
-                                       resume_entry=None):
+                                       resume_entry=None,
+                                       second_slot=False):
     """Consume MESSAGE commands through the v49-proven voice lifecycle.
 
     The MESSAGE cave only writes a compact filename and command.  This native
@@ -2591,6 +2737,7 @@ def _build_field_clocked_voice_service(cave, addr, scratch,
         raise ValueError('replay_guard must be False, "window" or "always"')
     if world_mode or battle_mode:
         replay_guard = False
+        second_slot = False             # BUILD 917: field dialogue only
     a = Asm(cave, addr)
     a.emit(A.stp64_pre(29, 30, 31, -0x30))
     a.emit(_stp_off(19, 20, 0x10))
@@ -2669,6 +2816,40 @@ def _build_field_clocked_voice_service(cave, addr, scratch,
         a.b('stop_keep')
 
     a.label('defer_foreign_play')
+    if second_slot:
+        # BUILD 917: hand the line to slot B when it is free (see VOICE_B_OFF)
+        a.emit(A.add_imm64(21, 19, VOICE_B_OFF))
+        a.emit(A.ldr(8, 19, VOICE_INITIAL_OPTION_OFF))
+        a.cbnz(8, 'defer_hold')                 # an ASK chain stays here
+        a.emit(A.ldr(8, 19, VOICE_VARIANT_FALLBACK_OFF))
+        a.cbnz(8, 'defer_hold')
+        a.emit(A.ldr64(9, 21, VOICE_PLAYER_OFF))
+        a.cbz64(9, 'defer_b_free')
+        # B busy: a new line on B's own window ends B's line first
+        a.emit(A.ldr(8, 21, VOICE_OWNER_OFF))
+        a.emit(A.ldr(10, 19, VOICE_PENDING_OWNER_OFF))
+        a.emit(A.cmp_reg(8, 10))
+        a.bcond('defer_hold', A.NE)
+        a.emit(A.movz(8, VOICE_CMD_STOP))
+        a.emit(A.str_(8, 21, VOICE_PENDING_CMD_OFF))
+        a.b('defer_hold')
+        a.label('defer_b_free')
+        a.emit(A.ldr(8, 21, VOICE_PENDING_CMD_OFF))
+        a.cbnz(8, 'defer_hold')
+        a.emit(A.ldr(8, 21, VOICE_B_WAIT_OFF))  # its last window's press
+        a.cbnz(8, 'defer_hold')
+        for off in range(0, VOICE_KEY_BYTES, 8):
+            a.emit(A.ldr64(8, 19, VOICE_KEY_OFF + off))
+            a.emit(A.str64(8, 21, VOICE_KEY_OFF + off))
+        a.emit(A.ldr(8, 19, VOICE_PENDING_OWNER_OFF))
+        a.emit(A.str_(8, 21, VOICE_OWNER_OFF))
+        a.emit(A.ldr(8, 19, VOICE_PENDING_AUTO_OFF))
+        a.emit(A.str_(8, 21, VOICE_B_AUTO_OFF))
+        a.emit(A.movz(8, VOICE_CMD_PLAY))
+        a.emit(A.str_(8, 21, VOICE_PENDING_CMD_OFF))
+        a.emit(A.str_(A.WZR, 19, VOICE_PENDING_CMD_OFF))
+        a.b('out')
+        a.label('defer_hold')
     # HOLD IT, DO NOT THROW IT AWAY.
     # ==============================
     # This used to clear the pending command, which protected the audible
@@ -2881,6 +3062,20 @@ def _build_field_clocked_voice_service(cave, addr, scratch,
     a.b('out')
 
     a.label('create')
+    if second_slot:
+        # BUILD 917: the first slot takes a line on B's window -- B's line
+        # (or its pending press) for that window is over
+        a.emit(A.add_imm64(21, 19, VOICE_B_OFF))
+        a.emit(A.ldr(8, 21, VOICE_OWNER_OFF))
+        a.emit(A.ldr(10, 19, VOICE_PENDING_OWNER_OFF))
+        a.emit(A.cmp_reg(8, 10))
+        a.bcond('create_b_other', A.NE)
+        a.emit(A.str_(A.WZR, 21, VOICE_B_WAIT_OFF))
+        a.emit(A.ldr64(9, 21, VOICE_PLAYER_OFF))
+        a.cbz64(9, 'create_b_other')
+        a.emit(A.movz(8, VOICE_CMD_STOP))
+        a.emit(A.str_(8, 21, VOICE_PENDING_CMD_OFF))
+        a.label('create_b_other')
     if auto_advance:
         a.emit(A.str_(A.WZR, 19, VOICE_WAITING_WINDOW_OFF))
         a.emit(A.str_(A.WZR, 19, VOICE_AUTO_OK_PENDING_OFF))
@@ -2983,6 +3178,9 @@ def _build_field_clocked_voice_service(cave, addr, scratch,
     a.emit(A.str_(A.WZR, 19, VOICE_PENDING_CMD_OFF))
 
     a.label('out')
+    if second_slot:
+        _emit_second_slot(a, voice_gain,
+                          auto_delay_frames if auto_advance else None)
     a.emit(A.add_imm64(A.SP, A.SP, OGG_PATH_STACK_BYTES))
     a.emit(_ldp_off(21, 22, 0x20))
     a.emit(_ldp_off(19, 20, 0x10))
@@ -3285,6 +3483,7 @@ def _emit_laid_out(pool, build, span=None):
 
 def patch_main_clocked_dialogue(src, dest, forced_name=None,
                                 defer_foreign_play=True,
+                                second_slot=False,
                                 allow_foreign_field_replace=False,
                                 stop_on_close=True,
                                 publish_on_dialog_change=True,
@@ -3507,6 +3706,7 @@ def patch_main_clocked_dialogue(src, dest, forced_name=None,
             stop_on_close=stop_on_close,
             publish_on_dialog_change=publish_on_dialog_change,
             first_in_burst_wins=first_in_burst_wins,
+            second_slot=second_slot,
             resume_instruction=message_orig,
             resume_address=message_resume,
             resume_call_target=message_call_target)
@@ -3574,6 +3774,7 @@ def patch_main_clocked_dialogue(src, dest, forced_name=None,
                 stop_on_close=stop_on_close,
                 publish_on_dialog_change=publish_on_dialog_change,
                 first_in_burst_wins=first_in_burst_wins,
+                second_slot=second_slot,
                 window_param_offset=2, dialog_param_offset=3,
                 # The live highlighted option is read from ASK's fifth guest
                 # argument before the stock updater, matching FFNx's wrapper.
@@ -3603,6 +3804,8 @@ def patch_main_clocked_dialogue(src, dest, forced_name=None,
                 auto_delay_frames=auto_delay_frames if auto_advance else 0,
                 allow_foreign_replace=allow_foreign_field_replace,
                 defer_foreign_play=defer_foreign_play,
+                second_slot=(second_slot and defer_foreign_play
+                             and not allow_foreign_field_replace),
                 # FIELD ONLY. The default is off and this is the one caller
                 # that turns it on: build 449 put a duplicate guard in this
                 # SHARED builder, world_service went 625 -> 689 words against
@@ -3897,6 +4100,7 @@ def apply_to_nso(src, dest, auto_advance=True, voice_gain=VOICE_GAIN_DEFAULT,
                  battle_probability=0, battle_text=False, level='full',
                  forced_name=None, message_phase='pre',
                  message_stub=None, defer_foreign_play=True,
+                 second_slot=False,
                  allow_foreign_field_replace=False,
                  stop_on_close=True, publish_on_dialog_change=True,
                  first_in_burst_wins=True,
@@ -3974,6 +4178,7 @@ def apply_to_nso(src, dest, auto_advance=True, voice_gain=VOICE_GAIN_DEFAULT,
             duck_release_frames=duck_release_frames,
             battle_probability=battle_probability, battle_text=battle_text,
             defer_foreign_play=defer_foreign_play,
+            second_slot=second_slot,
             stop_on_close=stop_on_close,
             allow_foreign_field_replace=allow_foreign_field_replace,
             publish_on_dialog_change=publish_on_dialog_change,
@@ -3990,6 +4195,8 @@ def apply_to_nso(src, dest, auto_advance=True, voice_gain=VOICE_GAIN_DEFAULT,
     report['defer_foreign_play'] = (defer_foreign_play
                                     and not allow_foreign_field_replace)
     report['allow_foreign_field_replace'] = allow_foreign_field_replace
+    report['second_slot'] = (second_slot and defer_foreign_play
+                             and not allow_foreign_field_replace)
     report['stop_on_close'] = stop_on_close
     report['publish_on_dialog_change'] = publish_on_dialog_change
     report['first_in_burst_wins'] = first_in_burst_wins

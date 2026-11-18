@@ -60,3 +60,27 @@ def test_setter_stores_english_and_returns(before):
     assert end == RET and cpu.sp == 0x7000000
     assert struct.unpack('<I', mem.read(FL.LANG_GLOBAL, 4))[0] == 0
     assert all(cpu.x[q] == keep[q] for q in range(19, 29))
+
+
+# BUILD 921. Force English was registered as an NSO group but not kept out of
+# --enable-all: every 60 FPS build forced English, and every Full 30 FPS build
+# aborted on it ("has no 30 FPS values"), shipping no frame-rate patches.
+def test_enable_all_leaves_force_english_out():
+    import inspect
+    import ff7nx_60fps as F
+    assert F.FORCELANG_GROUP == FL.GROUP
+    src = inspect.getsource(F.main) if hasattr(F, 'main') else \
+        inspect.getsource(F)
+    assert '- {FORCELANG_GROUP}' in src
+
+
+@pytest.mark.parametrize('rate', ['30', 'stock'])
+def test_force_english_kept_at_every_rate(rate):
+    import ff7nx_60fps as F
+    import ff7nx_30fps as T
+    want, _e, _n, _er, nso = T.rate_tables(
+        rate, {FL.GROUP, 'victory'}, F.EXE_GATED, F.NSO_GATED,
+        log=lambda *a: None)
+    assert FL.GROUP in want
+    for p in F.NSO_GATED[FL.GROUP]:
+        assert p in nso

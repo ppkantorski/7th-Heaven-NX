@@ -351,17 +351,52 @@ def test_cahc_loses_the_chibi_weapon_part(tmp_path):
         return (b':HEADER_BLOCK 2\r\n:SKELETON earithf_sk\r\n:BONES 2\r\n\r\n'
                 b'hip\r\nroot\r\n2.68\r\n1 CAHD\r\n\r\n'
                 b'chest\r\nhip\r\n4.74\r\n' + chest + b'\r\n\r\n')
-    mod = tmp_path / 'mod.hrc'
-    van = tmp_path / 'van.hrc'
-    mod.write_bytes(hrc(b'2 CAHF CAHF1'))
-    van.write_bytes(hrc(b'1 CAHF'))
-    bucket = {'cahc.hrc': (str(mod), 'chibi'), 'aaaa.hrc': ('x', 'm')}
-    out, n = D.strip_scene_weapons('char.lgp', bucket,
-                                   {'cahc.hrc': str(van)}, str(tmp_path / 'c'))
+    def rsd(ply, tex):
+        return (b'@RSD940102\r\nPLY=' + ply + b'.PLY\r\nMAT=' + ply +
+                b'.MAT\r\nGRP=' + ply + b'.GRP\r\nNTEX=1\r\nTEX[0]=' +
+                tex + b'.TIM\r\n')
+    files = {'mod.hrc': hrc(b'2 CAHF CAHF1'), 'van.hrc': hrc(b'1 CAHF'),
+             'cahf.rsd': rsd(b'CAHG', b'caff'),
+             'cahf1.rsd': rsd(b'AUGD1', b'rvac'),     # the chibi staff
+             'hd.hrc': hrc(b'2 AUGC AUGC1').replace(b'1 CAHD', b'1 AUGA'),
+             'augc.rsd': rsd(b'AUGD', b'auff'),
+             'augc1.rsd': rsd(b'AUGD1', b'AUFF1'),    # the HD staff
+             'auga.rsd': rsd(b'AUGB', b'auff'),
+             'dw.hrc': hrc(b'2 CAHF CAHF9'),
+             'cahf9.rsd': rsd(b'z03a00f00', b'rvac')} # a Dynamic Weapons range
+    for k, v in files.items():
+        (tmp_path / k).write_bytes(v)
+    P = lambda k: str(tmp_path / k)
+    van = {'cahc.hrc': P('van.hrc')}
+    # chibi: CAHF1 draws the staff -- dropped, CAHF kept
+    bucket = {'cahc.hrc': (P('mod.hrc'), 'chibi'), 'aaaa.hrc': ('x', 'm'),
+              'cahf.rsd': (P('cahf.rsd'), 'chibi'),
+              'cahf1.rsd': (P('cahf1.rsd'), 'chibi')}
+    out, n = D.strip_scene_weapons('char.lgp', bucket, van,
+                                   str(tmp_path / 'c'))
     assert n == 1 and out['aaaa.hrc'] == ('x', 'm')
     assert open(out['cahc.hrc'][0], 'rb').read() == hrc(b'1 CAHF')
+    # BUILD 919, Ninostyle HD: its own part names, none of them vanilla's.
+    # Only the staff part goes; every other part stays (708 dropped all of
+    # them, and Aerith was invisible)
+    bucket = {'cahc.hrc': (P('hd.hrc'), 'hd'),
+              'augc.rsd': (P('augc.rsd'), 'hd'),
+              'augc1.rsd': (P('augc1.rsd'), 'hd'),
+              'auga.rsd': (P('auga.rsd'), 'hd')}
+    out, n = D.strip_scene_weapons('char.lgp', bucket, van,
+                                   str(tmp_path / 'c'))
+    assert n == 1
+    assert open(out['cahc.hrc'][0], 'rb').read() == \
+        hrc(b'1 AUGC').replace(b'1 CAHD', b'1 AUGA')
+    # a Dynamic Weapons range part is a weapon too
+    bucket = {'cahc.hrc': (P('dw.hrc'), 'dw'),
+              'cahf.rsd': (P('cahf.rsd'), 'dw'),
+              'cahf9.rsd': (P('cahf9.rsd'), 'dw')}
+    out, n = D.strip_scene_weapons('char.lgp', bucket, van,
+                                   str(tmp_path / 'c'))
+    assert n == 1 and open(out['cahc.hrc'][0], 'rb').read() == hrc(b'1 CAHF')
     # a model the mods leave vanilla is not touched
-    out2, n2 = D.strip_scene_weapons('char.lgp', {}, {'cahc.hrc': str(van)},
+    out2, n2 = D.strip_scene_weapons('char.lgp', {}, van,
                                      str(tmp_path / 'c'))
     assert n2 == 0 and out2 == {}
 

@@ -57,6 +57,7 @@ LEGACY_MODS = {
     ('Echo-s.iro', 'Auto'): (0,),          # Auto Text Advance off -> on
     ('Enhanced Stock UI-rel2', 'fdb'): (2,),
     ('Ninostyle Chibi.iro', 'chocobo'): (2,),
+    ('Ninostyle Chibi.iro', 'alt tifa'): (1,),   # BUILD 921: Tifa Remake Outfit on -> off
     ('[Tsunamods]-Arranged-Soundtrack.iro', None): (True,),   # on -> off
 }
 
