@@ -348,6 +348,14 @@ _FORBID = re.compile(r'<Forbid\s+([^>]*?)(?:/\s*>|>.*?</Forbid\s*>)',
 _SETTING = re.compile(r'<Setting\b[^>]*>(.*?)</Setting\s*>', re.I | re.S)
 
 
+GAME_LANGUAGES = ('EN', 'ANY')   # BUILD 922: see _flatten_activewhen
+# BUILD 922: the lowercase IDs of the mods enabled in the build being planned
+# (build.build_plan sets it), for <Mod> conditions. A mod's own settings may
+# add more under EXTRA_MODS_KEY (an integration that stands in for a mod).
+ACTIVE_MOD_IDS = set()
+EXTRA_MODS_KEY = '__extra_mods__'
+
+
 def _flatten_activewhen(fragment):
     """
     Turn the nested <ActiveWhen> form into the same flat expression string the
@@ -386,6 +394,23 @@ def _flatten_activewhen(fragment):
         # per-palette static DDS then shadowed the palette-0 art FFNx
         # actually uses (mogu_1's fog, ghotel's). `NOT(x)` is one token so an
         # option id containing the word "not" can never be misread.
+        # BUILD 922: <GameLanguage> (7th Heaven 4.6; 60/30 FPS 1.16 gates
+        # Flevel60FPSFix on `<GameLanguage>EN</GameLanguage>`). Unknown, it
+        # fell through to None, which means NO gate: the folder went in
+        # whatever FPSMode / FlevelFix said. Every mod applies to the English
+        # game files this build writes, so EN (and ANY) are true and any other
+        # language is false.
+        # BUILD 922: <Mod>GUID</Mod> (7th Heaven 4.6): true while that mod
+        # is enabled in this build. Nitpick 1.84 gates its Diamond WEAPON
+        # pair and its seven SYW background fixes on it; unknown, every one
+        # of them went in unconditionally. `MOD(guid)` is one token, so no
+        # option id can be misread as it.
+        if node.tag == 'Mod':
+            guid = (node.text or '').strip().lower()
+            return 'MOD(%s)' % guid if guid else None
+        if node.tag == 'GameLanguage':
+            lang = (node.text or '').strip().upper()
+            return 'TRUE' if lang in GAME_LANGUAGES else 'FALSE'
         if node.tag == 'Not':
             kids = [walk(c) for c in node]
             if len(kids) != 1 or kids[0] is None:
@@ -841,6 +866,12 @@ def evaluate(condition, settings):
     parts = _split_top(text, ' AND ')
     if len(parts) > 1:
         return all(evaluate(p, settings) for p in parts)
+    if text in ('TRUE', 'FALSE'):          # BUILD 922: <GameLanguage>
+        return text == 'TRUE'
+    if text.startswith('MOD(') and text.endswith(')') and '(' not in text[4:]:
+        guid = text[4:-1].strip().lower()  # BUILD 922: <Mod>
+        extra = {str(g).lower() for g in (settings or {}).get(EXTRA_MODS_KEY, ())}
+        return guid in ACTIVE_MOD_IDS or guid in extra
     if text.startswith('NOT(') and text.endswith(')') \
             and _unwrap(text[3:]) != text[3:]:
         return not evaluate(text[4:-1], settings)

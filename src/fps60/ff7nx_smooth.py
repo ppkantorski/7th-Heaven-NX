@@ -120,7 +120,7 @@ Copyright (c) 2026 ppkantorski
 """
 
 from a64 import (adrp, add_imm, add_imm64, add_reg64_lsl, add_reg_lsr,
-                 and_mask, asr, bcond, bl, b, cbnz, csel, eor_imm1, ldr,
+                 and_mask, asr, bcond, bl, b, cbnz, cbz, csel, eor_imm1, ldr,
                  ldp64_off, ldp64_post, ldrh, lsr, movk_hi, movz, mov_reg,
                  mul, orr_lsl, ret, str_, stp64_off, stp64_pre, sub_reg)
 
@@ -300,7 +300,22 @@ def build(addr, scratch, tick_addr):
     # decide -- READ ONLY. in: w19 = model id. out: x20 = record,
     # w21 = 1 if this frame is a replay frame for this model.
     # =================================================================
+    #
+    # BUILD 923: ... AND the model is still where the wrapper left it.
+    # mtnvl3 (the Lifestream's Mt. Nibel memory) never ended: the global tick
+    # counter runs on across a field change, so a model that was walking on
+    # mtnvl2's last tick (the second boy, model 11) took mtnvl3's first tick
+    # as the replay half of its pair -- and wrvec wrote his mtnvl2 position
+    # (8446, -2655: measured, probe 923) over the XYZI that had just put him
+    # at (4363, -1835) on triangle 35. Off the walkmesh, his MOVE could never
+    # step again and the director waited on it for ever. Any XYZI / teleport
+    # between the two frames of a pair is the same hazard. So a replay also
+    # needs model_pos x and y to equal the midpoint midwrite stored last
+    # frame (same formula, recomputed from the record); anything else moved
+    # the model, and the frame is a real stock call instead. z is left out:
+    # height is not the wrapper's to own (BUILD 610b refines it in the step).
     mark('decide')
+    emit(stp64_pre(29, 30, 31, -0x10))
     fix.append((len(w), 'adrp', 20, (scratch & ~0xFFF,)))
     emit(0,
          add_imm64(20, 20, scratch & 0xFFF),
@@ -311,8 +326,29 @@ def build(addr, scratch, tick_addr):
          ldr(2, 20, R_TICK_MOVE),
          add_imm(2, 2, 1),
          0x6B000000 | (0 << 16) | (2 << 5) | 31,        # cmp w2, w0
-         csel(21, 1, 31, EQ),                            # replay = phase && contiguous
-         ret())
+         csel(21, 1, 31, EQ))                            # replay = phase && contiguous
+    branch('cbz', 'decide_out', 21)
+    emit(movz(0, EV_STRIDE), mul(22, 19, 0))
+    emit(*_mov32(0, EV_BASE + POS_OFF))
+    emit(0x0B000000 | (0 << 16) | (22 << 5) | 22)       # add w22, w22, w0
+    for k in range(2):                                   # x, y
+        emit(ldr(1, 20, R_INIT + 4 * k),
+             ldr(2, 20, R_FINAL + 4 * k),
+             sub_reg(2, 2, 1),
+             add_reg_lsr(2, 2, 2, 31),
+             asr(2, 2, 1),
+             add_imm(23, 1, 0),
+             0x0B000000 | (2 << 16) | (23 << 5) | 23,   # w23 = the midpoint
+             add_imm(0, 22, 4 * k))
+        branch('bl_abs', TRANSLATE)
+        emit(ldr(1, 0),
+             0x6B000000 | (23 << 16) | (1 << 5) | 31)   # cmp w1, w23
+        branch('bcond', 'decide_moved', NE)
+    branch('b', 'decide_out')
+    mark('decide_moved')
+    emit(movz(21, 0))                                    # moved: a real call
+    mark('decide_out')
+    emit(ldp64_post(29, 30, 31, 0x10), ret())
 
     # =================================================================
     # THE SCRIPTED MOVEMENT WRAPPER  (replaces bl MOVE_TGT at 0x9D8590)
@@ -396,6 +432,8 @@ def build(addr, scratch, tick_addr):
             w[idx] = bcond(here, addr(lbl[name]), args[0])
         elif kind == 'cbnz':
             w[idx] = cbnz(args[0], here, addr(lbl[name]))
+        elif kind == 'cbz':
+            w[idx] = cbz(args[0], here, addr(lbl[name]))
         elif kind == 'adrp':
             w[idx] = adrp(name, here, args[0])
         else:

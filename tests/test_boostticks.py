@@ -421,29 +421,22 @@ def test_world_controller_grows_on_time_and_respects_the_tick_cost():
     assert _state(mem)[1] == 30000 + (2 * T60) // 64
 
 
-def test_world_terrain_skipped_only_during_extras():
-    for extra, want in ((0, 'call'), (1, 'skip'), (2, 'skip')):
-        mem = E.Mem()
-        mem.write(FP.CTX_GOT, struct.pack('<Q', CTX_HOST))
-        mem.write(CTX_HOST + 0x10, struct.pack('<I', 0x7000))
-        mem.write(STATE + FP.WORLD_STATE_SKIP, struct.pack('<Q', extra))
-        site = FP.WORLD_TERRAIN_SITE
-        words = FP.build_world_terrain_cave(CAVE, lambda i: CAVE + 4 * i,
-                                            STATE)
-        code = {site: A.bl(site, CAVE)}
-        code.update({CAVE + 4 * i: w for i, w in enumerate(words)})
-        cpu = E.Cpu(mem)
-        cpu.sp = 0x7000000
-        for q in range(31):
-            cpu.x[q] = 0x1000 + q
-        end = cpu.run(site, code, start_pc=site)
-        esp = struct.unpack('<I', mem.read(CTX_HOST + 0x10, 4))[0]
-        if want == 'call':
-            assert end == FP.WORLD_TERRAIN and esp == 0x7000
-            assert cpu.x[30] == site + 4
-        else:
-            assert end == site + 4 and esp == 0x7004
-        assert all(cpu.x[q] == 0x1000 + q for q in range(0, 16))
+def test_world_terrain_call_is_left_stock():
+    """BUILD 922: world_sub_751EFC resolves the player's ground, so the
+    extras no longer skip 0x75079D -- nothing patches its call."""
+    import os, tempfile
+    dump = os.path.join(_nx_root, 'dump', 'exefs', 'main')
+    if not os.path.exists(dump):
+        return
+    import nxmap
+    out = os.path.join(tempfile.mkdtemp(), 'main')
+    rep = FP.apply_boost_to_nso(dump, out, stock=dump)
+    assert 'world terrain' not in rep['caves'] and 'world' in rep['caves']
+    text = nxmap.Main(out).text
+    assert struct.unpack_from('<I', text, FP.WORLD_TERRAIN_SITE)[0] == \
+        A.bl(FP.WORLD_TERRAIN_SITE, FP.WORLD_TERRAIN)
+
+
 def test_world_tap_counts_frames_not_ticks():
     """855f: the vehicle tap (0x7667B2, [0xE3A870] 1..14 on release) sees
     one count a frame: the two extras may start a tap (0 -> 1) but leave a
@@ -459,16 +452,14 @@ def test_world_tap_counts_frames_not_ticks():
     assert FP.WORLD_STATE_TAP + 4 <= FP.WORLD_STATE_TICK
 
 
-def test_world_extras_run_the_land_step():
-    """855g: an extra skips 0x75079D only with no land / exit under way;
-    the mark is cleared for the frame's own tick."""
-    for land, ex, want in ((0, 0, 1), (1, 0, 0), (2, 0, 0), (0, 1, 0),
-                           (0, 2, 1), (2, 1, 0)):
+def test_world_extras_never_mark_a_terrain_skip():
+    """BUILD 922 (was 855g): whatever the land / exit state, no extra marks
+    0x75079D to be skipped -- every tick resolves the player's ground."""
+    for land, ex in ((0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (2, 1)):
         mem, cpu, calls, end, before, s = _run_world_clock(
             (0, 0, 0, 0), 0, 60.0, 1 << 40, land=land, exitflag=ex)
-        assert _run_world.skips == [want, want], (land, ex)
-        assert struct.unpack('<Q', mem.read(
-            STATE + FP.WORLD_STATE_SKIP, 8))[0] == 0
+        assert _run_world.skips == [0, 0], (land, ex)
+        assert [c[0] for c in calls].count('74db8c') == 2
         assert end == FP.WORLD_UPDATE and _esp(mem) == s
         assert all(cpu.x[q] == before[q] for q in range(19, 30))
     assert FP.WORLD_STATE_SKIP + 8 <= FP.WORLD_STATE_BYTES

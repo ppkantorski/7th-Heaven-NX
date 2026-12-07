@@ -46,6 +46,13 @@ from __future__ import annotations
 import os
 
 OFF_ENV = 'SEVENTH_NX_NO_BRIDGEFAN'
+# BUILD 923: OFF by default. Its premise was wrong: the game's own walk step
+# (x86 0x636C41, run in an emulator on mtnvl3's real walkmesh) takes both
+# boys over the vanilla bridge-foot waypoint at every step size, with and
+# without our walk-height and step patches, and the hang survived 916 on
+# hardware (2026-12-06 video: the second boy stops mid-bridge, the first
+# never walks). Kept only so SEVENTH_NX_BRIDGEFAN=1 can still reproduce 916.
+ON_ENV = 'SEVENTH_NX_BRIDGEFAN'
 FIELD = 'mtnvl3'
 OLD = bytes.fromhex('a8 00 57 10 60 f9'.replace(' ', ''))   # MOVE (4183, -1696)
 NEW = bytes.fromhex('a8 00 49 10 4a f9'.replace(' ', ''))   # MOVE (4169, -1718)
@@ -53,7 +60,9 @@ COUNT = 4
 
 
 def disabled():
-    return os.environ.get(OFF_ENV, '').strip().lower() in (
+    if os.environ.get(OFF_ENV, '').strip().lower() in ('1', 'true', 'yes', 'on'):
+        return True
+    return os.environ.get(ON_ENV, '').strip().lower() not in (
         '1', 'true', 'yes', 'on')
 
 

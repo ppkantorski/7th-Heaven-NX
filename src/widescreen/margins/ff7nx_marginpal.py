@@ -637,6 +637,30 @@ def apply_repoint(sec9, surv, pages, chosen, placeholder):
     return bytes(buf), n
 
 
+def apply_cellpal(sec9, surv, pages, cellpal, placeholder):
+    """
+    (new_sec9, n_tiles). BUILD 924: the per-CELL palette of
+    ff7nx_marginart.NO_KEY_FOR_OPAQUE -- T_PAL on every layer-1 margin tile
+    that samples one of the given placeholder cells. Same restriction as
+    `apply_repoint`, so nothing inside the 4:3 picture can move.
+    """
+    if not cellpal:
+        return sec9, 0
+    buf = bytearray(sec9)
+    n = 0
+    for t in MB.read_tiles(sec9, surv, pages):
+        if t.layer != 1 or not t.outside_43:
+            continue
+        key = (t.slot, t.sx, t.sy)
+        p = cellpal.get(key)
+        if p is None or key not in placeholder:
+            continue
+        if buf[t.off + T_PAL] != p:
+            buf[t.off + T_PAL] = p
+            n += 1
+    return bytes(buf), n
+
+
 def summarise(st):
     """The build-log line. Empty when the pass repointed nothing."""
     if not st or not st.get('slots_repointed'):

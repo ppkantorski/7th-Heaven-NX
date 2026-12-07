@@ -298,7 +298,8 @@ def test_module_pass_words():
         ent = W.entries()
         for va0, words in (
                 (r['bend'], W.bend_words(r['bend'], r['entry'] + ent['bend'], r['state'])),
-                (r['stub'], W.stub_words(r['stub'], r['entry'] + ent['draw'], r['state'], r['uv'])),
+                (r['chk'], W.extra_routine_words(r['chk'])),                       # BUILD 922
+                (r['stub'], W.stub_words(r['stub'], r['entry'] + ent['draw'], r['state'], r['uv'], chk=r['chk'])),
                 (r['camera'], W.camera_words(r['camera'], r['entry'] + ent['camera'], r['state'])),
                 (r['input'], W.input_words(r['input'], r['entry'] + ent['input'], r['state'])),
                 (r['alloc'], W.alloc_words(r['alloc'], r['entry'] + ent['alloc'], r['state'])),
@@ -444,12 +445,18 @@ def test_the_window_caves_skip_or_pass_the_projection_and_submit():
         for site, target, nxt in W.WINDOW_CALLS:
             cave = r['win263'] if target == W.WINDOW_CALLS[0][1] else r['win68c']
             assert word(site) == A.bl(site, cave) and word(site + 4) == nxt
-            ins = ['%s %s' % (i.mnemonic, i.op_str) for i in cs.disasm(text[cave:cave + 100], cave)]
+            k = W.WIN_CHECK_WORDS                   # BUILD 922: the boost-extra check
+            allins = ['%s %s' % (i.mnemonic, i.op_str) for i in cs.disasm(text[cave:cave + 4 * (k + 25)], cave)]
+            pre, ins = allins[:k], allins[k:]
+            skip = cave + 4 * (k + 21)
+            assert pre[0] == 'stp x29, x30, [sp, #-0x10]!'
+            assert pre[1] == 'bl #%#x' % r['chk']
+            assert pre[2] == 'ldp x29, x30, [sp], #0x10'
+            assert pre[3] == 'cbnz w0, #%#x' % skip
             assert ins[0] == 'adrp x16, #%#x' % (own & ~0xFFF)
             assert ins[1] == 'add x16, x16, #%#x' % (own & 0xFFF)
             assert ins[3] == 'str w17, [x16, #0x28]'      # hw_pad2[0] = own + 40
             assert ins[4] == 'ldr w17, [x16]'
-            skip = cave + 4 * 21
             assert ins[5] == 'cbnz w17, #%#x' % skip
             # 606b: the call path times the stock routine into a running total
             assert ins[6] == 'stp x29, x30, [sp, #-0x10]!'
@@ -513,3 +520,78 @@ def test_full_map_centred_minimap_stays():
                        if q not in (8, 9, 10, 23, 30))
     assert 240 - 7 * 24 == 2 * W.MAP_FULL_TOP
 
+
+
+def test_boost_extra_ticks_skip_only_the_drawing():
+    """BUILD 922: a 3x booster extra tick (multiplier > 1, world draw flag 0)
+    skips the window's cull/submit and the far field -- and only that tick:
+    at 1x, and on a drawing tick at 3x, both run exactly as before. Run on
+    the caves' real words in arm64emu."""
+    import arm64emu as E
+    HOST = 0x700000000
+    CTX_HOST = 0x60000000
+    STATE = 0x1400000
+    WIN, STUB, ENTRY, CHK = 0x210000, 0x220000, 0x300000, 0x230000
+    chk = {CHK + 4 * i: w for i, w in enumerate(W.extra_routine_words(CHK))}
+    for mult, flag in ((1, 0), (1, 1), (3, 0), (3, 1)):
+        extra = mult > 1 and flag == 0
+        # the window cave (own_window 0: it would call)
+        mem = E.Mem()
+        mem.write(W.BOOST_MULT, struct.pack('<i', mult))
+        mem.write(HOST + W.WORLD_DRAW_FLAG, struct.pack('<I', flag))
+        own = STATE + W.STATE_BYTES - W.HW_TAIL - 4
+        mem.write(own, struct.pack('<I', 0))
+        mem.write(own + W.PROJ_TOTAL_OFF, struct.pack('<Q', 0))
+        mem.write(CTX_HOST + 0x10, struct.pack('<I', 0x7000))
+        hits = []
+
+        def callee(name):
+            def run(cpu):
+                hits.append(name)
+                for r in range(0, 19):
+                    cpu.x[r] = E.GARBAGE
+            return run
+        target = W.WINDOW_CALLS[0][1]
+        words = W.window_words(WIN, target, STATE, W.PROJ_TOTAL_OFF, chk=CHK)
+        site = 0x100000
+        code = dict(chk)
+        code[site] = A.bl(site, WIN)
+        code.update({WIN + 4 * i: w for i, w in enumerate(words)})
+        cpu = E.Cpu(mem, native={target: callee('cull')})
+        cpu.sp = 0x7000000
+        for q in range(31):
+            cpu.x[q] = 0x1000 + q
+        cpu.x[24] = CTX_HOST
+        end = cpu.run(site, code, start_pc=site)
+        esp = struct.unpack('<I', mem.read(CTX_HOST + 0x10, 4))[0]
+        assert end == site + 4 and cpu.sp == 0x7000000, (mult, flag)
+        assert hits == ([] if extra else ['cull']), (mult, flag, hits)
+        assert esp == (0x7004 if extra else 0x7000), (mult, flag)
+        assert all(cpu.x[q] == 0x1000 + q for q in range(19, 30) if q != 24)
+        # the terrain stub: 751EFC always, the far field unless an extra
+        mem = E.Mem()
+        mem.write(W.BOOST_MULT, struct.pack('<i', mult))
+        mem.write(HOST + W.WORLD_DRAW_FLAG, struct.pack('<I', flag))
+        hits = []
+
+        def ret77(name):
+            def run(cpu):
+                hits.append(name)
+                for r in range(0, 19):
+                    cpu.x[r] = E.GARBAGE
+                cpu.x[0] = 0x77 if name == '751efc' else E.GARBAGE
+            return run
+        words = W.stub_words(STUB, ENTRY, STATE, 1.0, chk=CHK)
+        code = dict(chk)
+        code[site] = A.bl(site, STUB)
+        code.update({STUB + 4 * i: w for i, w in enumerate(words)})
+        cpu = E.Cpu(mem, native={W.HOOK_TARGET: ret77('751efc'),
+                                 ENTRY: ret77('far')})
+        cpu.sp = 0x7000000
+        for q in range(31):
+            cpu.x[q] = 0x1000 + q
+        end = cpu.run(site, code, start_pc=site)
+        assert end == site + 4 and cpu.sp == 0x7000000, (mult, flag)
+        assert hits == (['751efc'] if extra else ['751efc', 'far']), (mult, flag, hits)
+        assert cpu.x[0] == 0x77
+        assert all(cpu.x[q] == 0x1000 + q for q in range(19, 30))

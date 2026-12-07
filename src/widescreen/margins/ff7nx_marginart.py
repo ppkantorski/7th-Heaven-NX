@@ -536,6 +536,66 @@ def _margin_tile(t):
 
 DARKEN_MARGIN_PLACEHOLDERS = True
 
+
+# BUILD 924. OPAQUE MOD ART NEVER BECOMES A HOLE.
+#
+# `quantise` leaves out index 0 because it is the transparency key. It is not
+# the only one: on this port a palette ENTRY of 0x0000 is transparent at any
+# index, and many palettes carry dozens of them (itown2's palette 3 has 111).
+# Near-black art quantised against such a palette lands on one, and the tile
+# then shows the frame's clear colour through it -- black in most fields, but
+# the tinted sky colour in Mideel at night. MEASURED, itown2 (hardware
+# 2026-12-06): Cosmos paints the margin cell at dst (-224, 64) near-black and
+# opaque (RGB 8,14,8 over the visible third); the slot's chosen palette 3 is a
+# sky table whose darkest opaque entry is (57,74,66), so all 256 texels went to
+# entry 15 = 0x0000 and the square showed the clear colour (= the sky).
+#
+# Only on a margin PLACEHOLDER (sampled by nothing but layer-1 margin tiles),
+# and only where the quantiser actually picked a 0x0000 entry for a texel the
+# mod covers: the cell is quantised again with those entries excluded, against
+# every palette, and its tiles are pointed at the best one (the palette byte is
+# per tile, and nothing else samples a placeholder). Every other cell is
+# byte-identical. `SEVENTH_NX_NO_MARGIN_NOKEY=1` restores the old behaviour.
+NO_KEY_FOR_OPAQUE = os.environ.get('SEVENTH_NX_NO_MARGIN_NOKEY', '').strip() != '1'
+# A palette other than the slot's own is used only if it beats it by this much
+# (mean |RGB| over the covered texels) -- the slot's table stays the default.
+NOKEY_SWITCH_GAIN = 4.0
+
+
+def keyed_entries(cols_p):
+    """(256,) bool -- entries a texel must not take: index 0 and every other
+    entry whose 16-bit colour is 0x0000 (transparent on this port)."""
+    m = np.asarray(cols_p).astype(np.uint32) == 0
+    m = m.copy()
+    m[0] = True
+    return m
+
+
+def nokey_requantise(qin, opaque, pal, prgbs, kmask, quantise_fn=None):
+    """(palette, idx, err) for a placeholder cell whose quantisation hit a
+    transparent entry: `qin` re-quantised with every keyed entry excluded,
+    against `pal` first and then every other palette; the slot's own `pal`
+    unless another wins by NOKEY_SWITCH_GAIN."""
+    q = quantise_fn or quantise
+    best = None
+    own = None
+    for p in range(len(prgbs)):
+        idx = q(qin, prgbs[p], exclude=kmask[p])
+        if opaque.any():
+            err = float(np.abs(prgbs[p][idx].astype(np.int16)
+                               - qin.astype(np.int16))[opaque].mean())
+        else:
+            err = 0.0
+        if p == pal:
+            own = (p, idx, err)
+        if best is None or err < best[2]:
+            best = (p, idx, err)
+    if own is None:
+        return best
+    if best[0] != pal and best[2] + NOKEY_SWITCH_GAIN <= own[2]:
+        return best
+    return own
+
 # OFF, because `ff7nx_marginpage` now solves this properly.
 #
 # This veto refuses to write Cosmos art onto a page whose margin tiles name a
@@ -680,7 +740,7 @@ def _sqdist(flat, pal):
     return out
 
 
-def quantise(cell_rgb, pal_rgb, dither=False, _dedup=None):
+def quantise(cell_rgb, pal_rgb, dither=False, _dedup=None, exclude=None):
     """
     (16,16,3) -> (16,16) uint8 indices, nearest colour, INDEX 0 EXCLUDED.
 
@@ -728,6 +788,14 @@ def quantise(cell_rgb, pal_rgb, dither=False, _dedup=None):
     """
     flat = cell_rgb.reshape(-1, 3).astype(np.int32)
     pal = pal_rgb[1:].astype(np.int32)              # skip index 0
+    # BUILD 924. `exclude` is a (256,) bool mask of further entries that must
+    # never be emitted -- the palette's other 0x0000 (transparent) entries.
+    # None, the default, is the exact old behaviour.
+    _ex = None
+    if exclude is not None:
+        _ex = np.asarray(exclude, bool)[1:len(pal) + 1]
+        if not _ex.any() or _ex.all():
+            _ex = None
 
     # SOLVE EACH DISTINCT COLOUR ONCE. Pure speed, bit-identical output.
     #
@@ -753,10 +821,14 @@ def quantise(cell_rgb, pal_rgb, dither=False, _dedup=None):
             uniq, inv = np.unique(flat, axis=0, return_inverse=True)
         if len(uniq) < len(flat):
             du = _sqdist(uniq, pal)
+            if _ex is not None:
+                du[:, _ex] = np.inf
             idx = du.argmin(1)[inv]
             return (idx + 1).astype(np.uint8).reshape(cell_rgb.shape[:2])
 
     d = _sqdist(flat, pal)
+    if _ex is not None:
+        d[:, _ex] = np.inf
     idx = d.argmin(1)
     if not dither:
         return (idx + 1).astype(np.uint8).reshape(cell_rgb.shape[:2])
@@ -773,6 +845,8 @@ def quantise(cell_rgb, pal_rgb, dither=False, _dedup=None):
                       + (tile * amp)[..., None], 0, 255)
     f2 = shifted.reshape(-1, 3).astype(np.int32)
     d2 = _sqdist(f2, pal)
+    if _ex is not None:
+        d2[:, _ex] = np.inf
     return (d2.argmin(1) + 1).astype(np.uint8).reshape(cell_rgb.shape[:2])
 
 
@@ -1543,6 +1617,8 @@ def fill_field(name, raw, lgp_mod, art, log=None, scope='margin'):
     # a dark palette 0 is what collapses a cell to one index (the flat block)
     # or pushes it past MAX_QUANT_ERR (the black square). See ff7nx_marginpal.
     prgbs = [palette_rgb(cols[p]) for p in range(npg)]
+    kmask = [keyed_entries(cols[p]) for p in range(npg)]
+    cellpal = {}                    # BUILD 924: (slot, sx, sy) -> palette
     chosen, palst = {}, None
     if MP._enabled_env():
         def _art_for(page, pal):
@@ -1773,6 +1849,23 @@ def fill_field(name, raw, lgp_mod, art, log=None, scope='margin'):
                 idx = _r[1]
             else:
                 idx = quantise(_qin, prgb)
+            # BUILD 924. See NO_KEY_FOR_OPAQUE.
+            _qfn = quantise
+            if NO_KEY_FOR_OPAQUE and (slot, sx, sy) in placeholder:
+                _opq = ((cover >= 128) if HONOUR_MOD_ALPHA
+                        else np.ones(cover.shape, bool))
+                if (kmask[eff_pal][idx] & _opq).any():
+                    _np, idx, _ne = nokey_requantise(
+                        _qin, _opq, eff_pal, prgbs, kmask)
+                    st['nokey'] = st.get('nokey', 0) + 1
+                    if _np != eff_pal:
+                        cellpal[(slot, sx, sy)] = _np
+                        st['nokey_pal'] = st.get('nokey_pal', 0) + 1
+                        eff_pal = _np
+                        prgb = prgbs[_np]
+                    _km = kmask[eff_pal]
+                    _qfn = (lambda c, p, *a, _km=_km, **kw:
+                            quantise(c, p, *a, exclude=_km, **kw))
             # THE PRISTINE QUANTISER OUTPUT, KEPT FOR THE 512px SHADOW.
             #
             # BUILD 109. Every guard below overrides individual texels of
@@ -2158,7 +2251,7 @@ def fill_field(name, raw, lgp_mod, art, log=None, scope='margin'):
             # bytes just written to `buf` changes; this is additive.
             if SH.active():
                 st['shadow'] = st.get('shadow', 0) + SH.record(
-                    name, idx, _idx_q, src, k, prgb, quantise, _edge)
+                    name, idx, _idx_q, src, k, prgb, _qfn, _edge)
             st['filled'] += 1
             wrote.add((slot, sx, sy))
             if dark:
@@ -2243,6 +2336,11 @@ def fill_field(name, raw, lgp_mod, art, log=None, scope='margin'):
         parts[SECTION9], nt = MP.apply_repoint(parts[SECTION9], surv, pages,
                                                chosen, placeholder)
         st['pal_tiles'] = nt
+    if cellpal:
+        # BUILD 924: after the per-slot repoint, so the per-cell choice wins.
+        parts[SECTION9], nt = MP.apply_cellpal(parts[SECTION9], surv, pages,
+                                               cellpal, placeholder)
+        st['nokey_tiles'] = nt
 
     # ------------------------------------------------ THE TIER-2 SHADOW PASS
     #

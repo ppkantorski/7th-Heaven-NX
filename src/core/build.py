@@ -153,6 +153,7 @@ import ff7nx_chunkparallax
 import ff7nx_trnad1fx
 import ff7nx_l4offset
 import ff7nx_scrvclip
+import ff7nx_shakeedge
 import ff7nx_scrollhandoff
 import ff7nx_animdetail
 import ff7nx_underfill
@@ -1408,6 +1409,9 @@ def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
     """
     plan = Plan()
     plan.mod_rank = {mod.filename: i for i, mod in enumerate(mods)}
+    # BUILD 922: <Mod> conditions (Nitpick 1.84) test the enabled mods
+    iro.ACTIVE_MOD_IDS = {(getattr(getattr(m, 'manifest', None), 'mod_id', '')
+                           or '').lower() for m in mods} - {''}
     # BUILD 641: Nitpick's greyed-out options are forced and its folders
     # resolved for the Switch (4:3 title art). See ff7nx_nitpick.
     # BUILD 889: New Threat 2.0 (None unless it is on). See ff7nx_newthreat.
@@ -1417,11 +1421,13 @@ def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
     ff7nx_nitpick.CURRENT = None
     for mod in mods:
         if ff7nx_nitpick.handles(mod) and mod.manifest is not None:
+            ff7nx_nitpick.fix_manifest(mod.manifest)          # BUILD 922
             settings_by_mod = dict(settings_by_mod)
             _clb = any((getattr(getattr(m, 'manifest', None), 'mod_id', '')
                         or '').lower() == ff7nx_nitpick.CLB_ID for m in mods)
             settings_by_mod[mod.filename] = ff7nx_nitpick.effective(
-                settings_by_mod.get(mod.filename, {}), clb=_clb)
+                settings_by_mod.get(mod.filename, {}), clb=_clb,
+                manifest=mod.manifest)                        # BUILD 922
 
             try:
                 ff7nx_nitpick.CURRENT = ff7nx_nitpick.plan_for(
@@ -11029,6 +11035,20 @@ def _build_flevel(archive_path, chunks, field_files, romfs, log,
     if sp_line:
         log(sp_line)
 
+    # BUILD 924. A sideways SHAKE in a field whose camera cannot move showed
+    # Cosmos's black past the 16:9 edge (itown2's right edge). The edge cells
+    # mirror their art there instead. See ff7nx_shakeedge.
+    se_stats = ff7nx_shakeedge.apply_to_flevel(
+        archive, payloads,
+        encode=lambda raw: _encode_field_cached(archive, raw), log=log)
+    se_line = ff7nx_shakeedge.summarise(se_stats)
+    if se_line:
+        log(se_line)
+    if se_stats.get('refused'):
+        log('  ! shake edge: %d field(s) not changed (%s)'
+            % (len(se_stats['refused']),
+               ', '.join('%s: %s' % r for r in se_stats['refused'][:2])))
+
     # BUILD 618e. md_e1's models stood above the floor: the camera is tilted
     # a fraction of a degree so every model draws lower, background and 2D
     # world coordinate untouched (618b's pan moved the whole field on the
@@ -11512,9 +11532,9 @@ def _build_flevel(archive_path, chunks, field_files, romfs, log,
     tg_line = ff7nx_tunnelgate.summarise(tg_stats)
     if tg_line:
         log(tg_line)
-    # BUILD 916. mtnvl3 (the Lifestream's Mt. Nibel memory): the boys' walks
-    # to the bridge foot grazed an 8-triangle fan vertex, so the second boy
-    # could stick and the scene waited for ever. See ff7nx_bridgefan.
+    # BUILD 916. mtnvl3 (the Lifestream's Mt. Nibel memory): moved the boys'
+    # bridge-foot waypoint. BUILD 923: off unless SEVENTH_NX_BRIDGEFAN=1 --
+    # the fan-vertex theory was disproved; see ff7nx_bridgefan.
     bf_stats = ff7nx_bridgefan.apply_to_flevel(
         archive, payloads,
         encode=lambda raw: _encode_field_cached(archive, raw), log=log)
@@ -14087,6 +14107,7 @@ MAIN_ONLY_ENV = frozenset((
     'SEVENTH_NX_SHADOWDEPTH',    # ff7nx_shadowdepth  exefs/main only
     'SEVENTH_NX_SUBPARALLAX',    # ff7nx_subparallax  exefs/main only
     'SEVENTH_NX_SUBCAM',         # BUILD 670, ff7nx_subcam  exefs/main only
+    'SEVENTH_NX_FINE_SMOOTH',    # BUILD 924, ff7nx_finesmooth  exefs/main only
     'SEVENTH_NX_SUBFOLLOW',      # BUILD 693, ff7nx_subfollow  exefs/main only
     'SEVENTH_NX_SUBFOLLOW_RAIL', # BUILD 772, ff7nx_subfollow  diagonal rail fields
     'SEVENTH_NX_SUBFOLLOW_SCRIPTED',  # BUILD 773, ff7nx_subfollow  scripted follow
@@ -14211,6 +14232,8 @@ MAIN_ONLY_MODULES = frozenset((
     'ff7nx_subparallax.py',
     'ff7nx_subcam.py',
     'ff7nx_subfollow.py',
+    # BUILD 924. OFST/SCR2DC eases every frame: a padding cave, exefs/main.
+    'ff7nx_finesmooth.py',
     # BUILD 694. Window colour sliders: one step per press, then repeat.
     'ff7nx_winrepeat.py',
     # BUILD 620. Double Input Bugfix: in-place words in exefs/main only.
@@ -15611,6 +15634,11 @@ def apply_plan(plan, archive_paths, sdout, log=lambda *_: None,
             # BUILD 671: the scripted pan hand-off (script edit in mds7)
             ('scrollhandoff', ff7nx_scrollhandoff.VERSION,
              ff7nx_scrollhandoff.enabled()),
+            # BUILD 924: scripted camera vertical fit, incl. the measured
+            # over-range pans (itown2's Ultima Weapon pan)
+            ('scrvclip', ff7nx_scrvclip.VERSION, ff7nx_scrvclip.disabled()),
+            ('shakeedge', ff7nx_shakeedge.VERSION,
+             ff7nx_shakeedge.disabled()),
             # BUILD 671: palauto reads ADPAL2 and variable bounds (mds7plr2)
             ('palauto', ff7nx_palauto.VERSION),
             ('strandtile', ff7nx_strandtile.VERSION, ff7nx_strandtile.FIELDS),
@@ -17830,7 +17858,30 @@ def apply_subcam(sdout, dump, log=lambda *_: None, produced=()):
         return []
     os.replace(tmp, dest)
     _apply_subfollow(dest, dump, log)
+    _apply_finesmooth(dest, log)
     return [dest] if not built else []
+
+
+def _apply_finesmooth(dest, log):
+    """BUILD 924. OFST model offsets and SCR2DC camera pans ease every
+    frame instead of in the smooth interpolator's 128 byte-angle steps (the
+    `life` fall into the Lifestream). After subcam, whose capture cave it
+    routes too. Fails closed. SEVENTH_NX_FINE_SMOOTH=0 skips it. See
+    ff7nx_finesmooth."""
+    import ff7nx_finesmooth
+    if not ff7nx_finesmooth.enabled():
+        log('  fine smooth moves: OFF (%s=0)' % ff7nx_finesmooth.ENV)
+        return
+    tmp = dest + '.finesmooth-tmp'
+    try:
+        ff7nx_finesmooth.apply_to_nso(dest, tmp, log)
+    except Exception as exc:                                   # noqa: BLE001
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        log('! fine smooth moves: %s: %s -- not installed' % (
+            type(exc).__name__, exc))
+        return
+    os.replace(tmp, dest)
 
 
 def _apply_subfollow(dest, dump, log):

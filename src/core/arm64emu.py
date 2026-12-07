@@ -400,6 +400,14 @@ class Cpu:
             y = struct.unpack('<f', struct.pack('<I', self.fp[rm]))[0]
             self.fp[rd] = struct.unpack('<I', struct.pack('<f', x * y))[0]
             return None
+        if (w & 0xFFE08000) == 0x1F000000:                    # fmadd Sd,Sn,Sm,Sa
+            # BUILD 924. Fused: the f32 x f32 product is exact in f64.
+            ra = (w >> 10) & 0x1F
+            x = struct.unpack('<f', struct.pack('<I', self.fp[rn]))[0]
+            y = struct.unpack('<f', struct.pack('<I', self.fp[rm]))[0]
+            z = struct.unpack('<f', struct.pack('<I', self.fp[ra]))[0]
+            self.fp[rd] = struct.unpack('<I', struct.pack('<f', x * y + z))[0]
+            return None
         if (w & 0xFFE0FC00) == 0x1E202800:                    # fadd Sd,Sn,Sm
             x = struct.unpack('<f', struct.pack('<I', self.fp[rn]))[0]
             y = struct.unpack('<f', struct.pack('<I', self.fp[rm]))[0]
@@ -626,8 +634,13 @@ class Cpu:
             if imm7 & 0x40:
                 imm7 -= 0x80
             a = self._rd64(rn) + imm7 * 8
-            self._wr64(rd, self.mem.u(a, 8))
-            self._wr64((w >> 10) & 0x1F, self.mem.u(a + 8, 8))
+            # BUILD 923: data registers: 31 is xzr, not sp (the smooth
+            # wrapper's epilogue `ldp x23, xzr, [sp, #0x30]` discards one)
+            rt2 = (w >> 10) & 0x1F
+            if rd != 31:
+                self._wr64(rd, self.mem.u(a, 8))
+            if rt2 != 31:
+                self._wr64(rt2, self.mem.u(a + 8, 8))
             return None
         if (w & 0xFFC00000) == 0x29400000:                    # ldp Wa,Wb,[Xn,#i]
             imm7 = (w >> 15) & 0x7F

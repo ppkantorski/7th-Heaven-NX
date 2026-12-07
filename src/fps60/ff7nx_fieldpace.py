@@ -891,6 +891,24 @@ WORLD_STATE_BYTES = 48
 # The controller is simpler too: one budget, -1/4 on a late frame (not
 # under T/16), +T/64 on an on-time one, up to 5T/8; and a frame with no extra
 # lets the remembered tick cost fade by 1/8, so a probe follows.
+#
+# BUILD 922 (report: "3x on the world map lets you run anywhere, even on the
+# water"). 855e's skip WAS the bug. world_sub_751EFC (0x75079D +0x1FB) is not
+# only the terrain draw: it is where the game resolves the player's ground --
+# it tests candidate positions against the window's triangles, snaps the
+# player to the first one that is walkable (0x7624C5 position, 0x76211B the
+# walkmap type at +0x4A, 0x761DF5), counts frames with no valid spot
+# ([0xE28C44]) and drives the land / exit states ([0xE28CC0], [0xE28CD4]).
+# Skipped in the extras, two of every three ticks moved the player with no
+# ground check at all; once the frame's one check found no valid spot near
+# the new position, nothing pulled the player back -- water, cliffs, the
+# sea. Every extra now runs 0x75079D whole, as stock does on its own no-draw
+# catch-up tick. What made it heavy is only drawing: the window's cull and
+# submit (0x75F263 / 0x75F68C) and worldfar's far field, all dropped by the
+# housekeeping after a no-draw tick anyway. ff7nx_worldfar skips those on a
+# boost extra (multiplier > 1 and the world draw flag 0) -- the same skip
+# its own-window path (BUILD 606) takes every frame, ground heights intact.
+# build_world_terrain_cave is kept for reference; nothing installs it.
 WORLD_TERRAIN_SITE = 0xF2A390               # bl 0x75079D in 0x74DB8C
 WORLD_TERRAIN = 0xF35A40                    # x86 0x75079D
 WORLD_PART_BYTES = 0x600                    # = ff7nx_fxinterp.WORLD_TOP
@@ -1103,23 +1121,8 @@ def build_world_boost_cave(_entry, addr, budget, state=None):
         a.emit(A.ldr(8, 0, 0))
         AC.bss_ptr(a, 9, state)
         a.emit(A.str_(8, 9, WORLD_STATE_TAP))
-        # 855g: skip 0x75079D unless a land / exit is under way
-        a.emit(A.movz(19, 1))
-        AC.mov32(a, 0, WORLD_LAND_STATE)
-        a.emit(A.bl(a.pc(), TRANSLATE))
-        a.emit(A.ldr(8, 0, 0))
-        a.cbz(8, 'noland')
-        a.emit(A.movz(19, 0))
-        a.label('noland')
-        AC.mov32(a, 0, WORLD_EXIT_FLAG)
-        a.emit(A.bl(a.pc(), TRANSLATE))
-        a.emit(A.ldr(8, 0, 0))
-        a.emit(A.cmp_imm(8, 1))
-        a.bcond('noexit', A.NE)
-        a.emit(A.movz(19, 0))
-        a.label('noexit')
-        AC.bss_ptr(a, 9, state)
-        a.emit(A.str64(19, 9, WORLD_STATE_SKIP))
+        # BUILD 922: no 855g skip mark -- every extra runs 0x75079D whole
+        # (see WORLD_TERRAIN_SITE)
     for v in reversed(WORLD_UPDATE_ARGS):
         _wpush(a, v)
     _wcall(a, WORLD_UPDATE, 4)
@@ -1176,7 +1179,7 @@ def build_world_boost_cave(_entry, addr, budget, state=None):
         a.emit(A.str64(11, 9, WORLD_STATE_TICK))
         a.label('ran')
         a.emit(A.str64(31, 9, WORLD_STATE_EXTRA))  # 0: the frame's own tick
-        a.emit(A.str64(31, 9, WORLD_STATE_SKIP))   # 855g: it runs 0x75079D
+        a.emit(A.str64(31, 9, WORLD_STATE_SKIP))   # (922: always 0 now)
     _g_store(a, WORLD_DRAW_FLAG, 1)                # the frame's own tick draws
     a.label('out')
     a.emit(A.ldp64_off(25, 26, 31, 0x40))
@@ -1293,13 +1296,8 @@ def apply_boost_to_nso(src, dest, stock=None, budget=None, region=None):
             cave = wdead.put(lambda e, ad: build_world_boost_cave(
                 e, ad, budget, state=wstate))
             wdead.placed[WORLD_SITE] = A.bl(WORLD_SITE, cave)
-            if struct.unpack_from('<I', text, WORLD_TERRAIN_SITE)[0] == \
-                    A.bl(WORLD_TERRAIN_SITE, WORLD_TERRAIN):
-                tcave = wdead.put(lambda e, ad: build_world_terrain_cave(
-                    e, ad, wstate))
-                wdead.placed[WORLD_TERRAIN_SITE] = A.bl(WORLD_TERRAIN_SITE,
-                                                        tcave)
-                caves['world terrain'] = tcave
+            # BUILD 922: the terrain call is no longer skipped in extras (see
+            # WORLD_TERRAIN_SITE): 0xF2A390 keeps its stock word.
             dead.placed.update(wdead.placed)
             caves['world'] = cave
             todo.append((WORLD_SITE, WORLD_UPDATE, 'world', None))

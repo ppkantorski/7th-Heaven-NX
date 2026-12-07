@@ -319,7 +319,54 @@ def check_terr_sites(text):
                              % (site, got[0], got[1], target, nxt))
 
 
-def window_words(at, target, state, total_off):
+# BUILD 922: a 3x booster extra tick (ff7nx_fieldpace's world cave) runs the
+# whole terrain pass again, because world_sub_751EFC is where the player's
+# ground is resolved -- skipping it was the "run anywhere at 3x" bug. What it
+# draws on such a tick is dropped (the draw flag is 0 and the housekeeping
+# resets the lists after it), so the window's cull/submit and the far field
+# are skipped there: multiplier > 1 and [0x96994C] == 0. At 1x the stock
+# catch-up's no-draw tick is untouched (the multiplier test).
+BOOST_MULT = 0x12C99B8                  # = ff7nx_fieldpace.BOOST_MULT
+WORLD_DRAW_FLAG = 0x96994C              # = ff7nx_fieldpace.WORLD_DRAW_FLAG
+LE = 0xD
+NE = 0x1
+CHK_WORDS = 16                          # extra_routine_words' length
+
+
+def extra_routine_words(at):
+    """BUILD 922: w0 = 1 on a 3x booster extra tick (multiplier > 1 and the
+    world draw flag 0), else 0. Called with bl; clobbers x0-x17 and the
+    flags (dead at a guest call); keeps x19-x29 and its caller's x30."""
+    w = []
+
+    def pc():
+        return at + 4 * len(w)
+    zero = at + 4 * 13
+    w.append(A.stp64_pre(29, 30, 31, -16))
+    w.append(A.adrp(9, pc(), BOOST_MULT & ~0xFFF))
+    w.append(A.ldr(9, 9, BOOST_MULT & 0xFFF))
+    w.append(A.cmp_imm(9, 1))
+    w.append(A.bcond(pc(), zero, LE))                # 1x: never an extra
+    w.append(A.movz(0, WORLD_DRAW_FLAG & 0xFFFF))
+    w.append(A.movk_hi(0, WORLD_DRAW_FLAG >> 16))
+    w.append(A.bl(pc(), G2H))
+    w.append(A.ldr(9, 0, 0))
+    w.append(A.cmp_imm(9, 0))
+    w.append(A.csinc(0, 31, 31, NE))                 # cset w0, eq
+    w.append(A.ldp64_post(29, 30, 31, 16))
+    w.append(A.ret())
+    assert pc() == zero
+    w.append(A.movz(0, 0))
+    w.append(A.ldp64_post(29, 30, 31, 16))
+    w.append(A.ret())
+    assert len(w) == CHK_WORDS
+    return w
+
+
+WIN_CHECK_WORDS = 4                     # the window cave's call of it
+
+
+def window_words(at, target, state, total_off, chk=None):
     """In place of `bl target`: mark the caves present, then skip the call
     (pop its return slot from the guest stack) while State.own_window is set.
     Otherwise call it and add the time it took (hardware counter ticks) to
@@ -330,6 +377,8 @@ def window_words(at, target, state, total_off):
 
     def pc():
         return at + 4 * len(w)
+    # BUILD 922: on a boost extra tick, skip as when worldfar owns the window
+    w.extend([0] * WIN_CHECK_WORDS)                  # filled in below
     w.append(A.adrp(16, pc(), own & ~0xFFF))
     w.append(A.add_imm64(16, 16, own & 0xFFF))
     w.append(A.movz(17, 1))
@@ -358,6 +407,11 @@ def window_words(at, target, state, total_off):
     w.append(A.add_imm(16, 16, 4))                   # the callee's pop of its return slot
     w.append(A.str_(16, WINDOW_CTX, 0x10))
     w.append(A.ret())
+    chk = at if chk is None else chk                 # (a size pass)
+    w[:WIN_CHECK_WORDS] = [A.stp64_pre(29, 30, 31, -16),
+                           A.bl(at + 4, chk),
+                           A.ldp64_post(29, 30, 31, 16),
+                           A.cbnz(0, at + 12, skip)]
     return w
 
 
@@ -373,7 +427,7 @@ def _movzk(reg, value):
 
 
 def _hook_words(at, target, entry, state, got=None, s0=None, pre=False,
-                ctx=False):
+                ctx=False, skip_on_extra=None):
     """Run the original call, then entry(state, g2h, callx[, got]); keep x0.
     `s0`, if given, is a float passed as the first FP argument. With `pre`,
     entry(..., got, 0) also runs BEFORE the call (x0..x8 preserved across it)
@@ -421,7 +475,14 @@ def _hook_words(at, target, entry, state, got=None, s0=None, pre=False,
         w.append(A.ldr64(8, 31, 24))
     w.append(A.bl(pc(), target))
     w.append(A.mov_reg64(19, 0))
+    if skip_on_extra is not None:                    # BUILD 922: the routine
+        check = len(w)
+        w.extend([0, 0])
     args(1 if pre else None)
+    if skip_on_extra is not None:
+        c_at = at + 4 * check
+        w[check:check + 2] = [A.bl(c_at, skip_on_extra),
+                              A.cbnz(0, c_at + 4, pc())]
     w.append(A.mov_reg64(0, 19))
     w.append(A.ldr64(19, 31, 16))
     w.append(A.ldp64_post(29, 30, 31, 96))
@@ -429,9 +490,11 @@ def _hook_words(at, target, entry, state, got=None, s0=None, pre=False,
     return w
 
 
-def stub_words(at, entry, state, uvscale=1.0):
-    """The terrain hook: world_sub_751EFC, then the far field."""
-    return _hook_words(at, HOOK_TARGET, entry, state, s0=float(uvscale))
+def stub_words(at, entry, state, uvscale=1.0, chk=None):
+    """The terrain hook: world_sub_751EFC, then the far field (BUILD 922:
+    not on a 3x booster extra tick -- see extra_routine_words)."""
+    return _hook_words(at, HOOK_TARGET, entry, state, s0=float(uvscale),
+                       skip_on_extra=at if chk is None else chk)
 
 
 def gaia_uv_scale(text):
@@ -695,7 +758,10 @@ def apply_to_nso(src, dest, stock=None, own=None):
     # layout: the hook stubs, the two key-case caves, then the blob
     at = (lo + 15) & ~15
     places = {}
-    for name, n in (('stub', len(stub_words(at, at, state))),
+    # BUILD 922: the caves are packed (4-byte aligned; only the blob needs
+    # 16) -- that is the room the boost-extra routine 'chk' takes
+    for name, n in (('chk', CHK_WORDS),
+                    ('stub', len(stub_words(at, at, state))),
                     ('camera', len(camera_words(at, at, state))),
                     ('bend', len(bend_words(at, at, state))),
                     ('input', len(input_words(at, at, state))),
@@ -711,7 +777,8 @@ def apply_to_nso(src, dest, stock=None, own=None):
                     ('win68c', len(window_words(at, at, state, SUB_TOTAL_OFF))),
                     ('terr', len(timed_words(at, at, state, TERR_TOTAL_OFF)))):
         places[name] = at
-        at = (at + 4 * n + 15) & ~15
+        at += 4 * n
+    at = (at + 15) & ~15
     entry = at
     # BUILD 857: the full map's y, after the blob (nothing above moves)
     places['mapy'] = (entry + len(code) + 15) & ~15
@@ -723,7 +790,9 @@ def apply_to_nso(src, dest, stock=None, own=None):
         struct.pack_into('<I', text, va, 0)
     P = places
     for va0, words in (
-            (P['stub'], stub_words(P['stub'], entry + ent['draw'], state, uv)),
+            (P['chk'], extra_routine_words(P['chk'])),
+            (P['stub'], stub_words(P['stub'], entry + ent['draw'], state, uv,
+                                   chk=P['chk'])),
             (P['camera'], camera_words(P['camera'], entry + ent['camera'], state)),
             (P['bend'], bend_words(P['bend'], entry + ent['bend'], state)),
             (P['input'], input_words(P['input'], entry + ent['input'], state)),
@@ -735,8 +804,8 @@ def apply_to_nso(src, dest, stock=None, own=None):
             (P['move'], move_words(P['move'], entry + ent['move'], state)),
             (P['di_zl'], di_zl_words(P['di_zl'])),
             (P['di_zr'], di_zr_words(P['di_zr'])),
-            (P['win263'], window_words(P['win263'], WINDOW_CALLS[0][1], state, PROJ_TOTAL_OFF)),
-            (P['win68c'], window_words(P['win68c'], WINDOW_CALLS[1][1], state, SUB_TOTAL_OFF)),
+            (P['win263'], window_words(P['win263'], WINDOW_CALLS[0][1], state, PROJ_TOTAL_OFF, chk=P['chk'])),
+            (P['win68c'], window_words(P['win68c'], WINDOW_CALLS[1][1], state, SUB_TOTAL_OFF, chk=P['chk'])),
             (P['terr'], timed_words(P['terr'], TERR_CALLS[0][1], state, TERR_TOTAL_OFF))):
         for i, word in enumerate(words):
             struct.pack_into('<I', text, va0 + 4 * i, word)

@@ -47,6 +47,32 @@ import ff7nx_parallaxfill as PF
 OFF_ENV = 'SEVENTH_NX_NO_SCR_VCLIP'
 OPS = {0x64: 'SCR2D', 0x66: 'SCR2DC', 0x68: 'SCR2DL'}
 HALF_43, HALF_UNCROP = 112, 120
+# Part of flevel.lgp's cache key (build.py): bump when the edits change.
+VERSION = 924
+
+# BUILD 924. Authored OVER-RANGE pans that still show past the art, one entry
+# per MEASURED capture. The general rule above leaves these alone on purpose
+# (a reveal that goes past even the 4:3 limit is usually the point of the
+# shot), so each one here is named, matched exactly, and justified.
+#
+#   itown2  Mideel, before the Ultima Weapon fight. `ad` s3 pans SCR2DC to
+#           y=50 (camera p=-50) while the earthquake SHAKE from `dic` s0
+#           (y amplitude 3) is still running. Range and art are both
+#           -160..160, so the 240-unit view is flush at p=-40 and the pan
+#           shows 10 units above the art, plus the shake. Hardware capture
+#           2026-12-06: 24-row band at the top; the capture matched to
+#           itown2's own render at camera y -48. Target 37 = flush (40)
+#           minus the shake's 3, so the shake cannot open it either.
+#           The return pan (y=-40, p=+40) is flush with the art BOTTOM, and
+#           the Weapon then lands with the shake still running: the video of
+#           2026-12-06 shows a 3..7-row black strip along the bottom on those
+#           frames. It goes to -37 for the same reason.
+#
+# {field: [(opname, old_y, new_y)]}. An entry whose op/value is not found is
+# reported in the stats ('missed') and the field is left as it is.
+MEASURED_OVERRANGE = {
+    'itown2': [('SCR2DC', 50, 37), ('SCR2DC', -40, -37)],
+}
 
 
 def disabled():
@@ -101,7 +127,7 @@ def _has_movie(script):
     return False
 
 
-def plan(parts):
+def plan(parts, field=None):
     """[(script_offset_of_y, old_y, new_y, opname)] for one field."""
     import echo_s_flevel as ES
     script, sec9 = parts[0], parts[8]
@@ -120,6 +146,7 @@ def plan(parts):
         return []                              # live models over an FMV:
                                                # the camera must stay authored
     out = []
+    want = MEASURED_OVERRANGE.get(field or '', ())
     for a, b in ES._routine_blocks(script):
         stream, _ = ES._decode_block(script, a, b)
         for off, op, size in stream:
@@ -133,6 +160,14 @@ def plan(parts):
                 continue
             y = struct.unpack_from('<h', script, yat)[0]
             p = -y
+            hit = [n for name, o, n in want if name == OPS[op] and o == y]
+            if hit:
+                # a measured over-range pan: never past the uncropped limit
+                q = -hit[0]
+                q = max(min(q, hi - HALF_UNCROP), lo + HALF_UNCROP)
+                if q != p:
+                    out.append((yat, y, -q, OPS[op]))
+                continue
             if not (lo + HALF_43 <= p <= hi - HALF_43):
                 continue                       # an authored over-range pan
             q = p
@@ -145,8 +180,8 @@ def plan(parts):
     return out
 
 
-def apply_to_parts(parts):
-    edits = plan(parts)
+def apply_to_parts(parts, field=None):
+    edits = plan(parts, field)
     if not edits:
         return parts, edits
     s = bytearray(parts[0])
@@ -172,9 +207,13 @@ def apply_to_flevel(archive, payloads, encode=None, log=lambda *_: None):
             raw = (lgp.lzs_decompress(p[4:]) if p
                    else archive.decompressed(entry))
             parts = list(lgp.split_sections(raw))
-            parts, edits = apply_to_parts(parts)
+            parts, edits = apply_to_parts(parts, name)
         except Exception:                                      # noqa: BLE001
             continue
+        for opn, old_y, _new_y in MEASURED_OVERRANGE.get(name, ()):
+            if not any(e[3] == opn and e[1] == old_y for e in edits):
+                total.setdefault('missed', []).append(
+                    '%s %s y=%d' % (name, opn, old_y))
         if not edits:
             continue
         payloads[name] = encode(lgp.join_sections(parts))
@@ -184,10 +223,14 @@ def apply_to_flevel(archive, payloads, encode=None, log=lambda *_: None):
 
 
 def summarise(st):
+    miss = ''
+    if st.get('missed'):
+        miss = ('\n  ! SCRIPTED CAMERA VERTICAL FIT: measured pan(s) not found, '
+                'left as authored: %s' % ', '.join(st['missed']))
     if not st.get('fields'):
-        return ''
+        return miss.lstrip('\n')
     return ('  SCRIPTED CAMERA VERTICAL FIT (BUILD 618l): %d camera stop(s) in '
             '%d field(s) moved <= 8 units so the 240-unit view stays on the '
             'art (%s). %s=1 disables.'
             % (st['ops'], len(st['fields']), ', '.join(st['fields'][:12])
-               + (' ...' if len(st['fields']) > 12 else ''), OFF_ENV))
+               + (' ...' if len(st['fields']) > 12 else ''), OFF_ENV)) + miss

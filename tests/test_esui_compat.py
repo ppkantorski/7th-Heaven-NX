@@ -19,9 +19,16 @@ os.chdir(ROOT)
 import build, iro
 import ff7nx_esui as E
 
-OLD = os.path.join(ROOT, 'mods', 'Enhanced Stock UI-rel2.iro')
-NEW = os.environ.get('ESUI_NEW', os.path.join(os.path.dirname(ROOT), 'UPDATED_MODS',
-                                              'Enhanced Stock UI-rel2'))
+# BUILD 922: 7th Heaven moves the replaced .iro to mods/.old_mods, and the
+# newer release (2.968, 2.9691, ...) is the folder in mods/ itself
+OLD = os.environ.get('ESUI_OLD') or next(
+    (p for p in (os.path.join(ROOT, 'mods', 'Enhanced Stock UI-rel2.iro'),
+                 os.path.join(ROOT, 'mods', '.old_mods', 'Enhanced Stock UI-rel2.iro'))
+     if os.path.exists(p)), os.path.join(ROOT, 'mods', 'Enhanced Stock UI-rel2.iro'))
+NEW = os.environ.get('ESUI_NEW') or next(
+    (p for p in (os.path.join(os.path.dirname(ROOT), 'UPDATED_MODS', 'Enhanced Stock UI-rel2'),
+                 os.path.join(ROOT, 'mods', 'Enhanced Stock UI-rel2'))
+     if os.path.isdir(p)), '')
 HAVE = os.path.exists(OLD) and os.path.isdir(NEW)
 
 
@@ -59,6 +66,16 @@ class EsuiCompat(unittest.TestCase):
 
     def test_users_layout_is_identical(self):
         self.check(self.OPTS)
+
+    def test_saved_settings_are_identical(self):
+        # BUILD 922: the options settings.json actually holds for ESUI
+        path = os.path.join(ROOT, 'settings.json')
+        if not os.path.exists(path):
+            self.skipTest('no settings.json')
+        opts = json.load(open(path)).get('Enhanced Stock UI-rel2', {}).get('options')
+        if not opts:
+            self.skipTest('no saved ESUI options')
+        self.check(opts)
 
     def test_defaults_are_identical(self):
         self.check({})

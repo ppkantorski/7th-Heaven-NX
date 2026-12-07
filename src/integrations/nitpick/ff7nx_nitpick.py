@@ -157,14 +157,64 @@ def locked_value(mod, option_id, clb=False):
     return hit[0] if hit else None
 
 
-def effective(settings, clb=False):
-    """Nitpick's settings as the build applies them."""
+# BUILD 922: Nitpick 1.84 gates its seven background fixes on SYW Unified
+# Field Textures being enabled (<Mod>). Here they are patched onto Cosmos's
+# art by ff7nx_nitpickbg, which is what SYW's pages are for in this build, so
+# for Nitpick's own conditions SYW counts as present -- the fixes stay as
+# chosen, as they were before 1.84.
+SYW_FIELD_ID = '50000000-5555-ff75-5776-720000000002'
+# BUILD 922: 1.84 picks the Diamond WEAPON folder by whether 60/30 FPS
+# Gameplay is enabled and dropped value 2 ("Diamond 60FPS") from the option:
+# a saved 2 is the same choice as 1 now.
+DIAMOND = 'NITPICK-DIAMONDFMV'
+DIAMOND_FOLDER = 'world_model_diamond'
+
+
+def _has_value(manifest, option_id, value):
+    for opt in getattr(manifest, 'options', None) or []:
+        if opt.id.lower() == option_id.lower():
+            return any(v == value for v, _l in opt.values)
+    return False
+
+
+def effective(settings, clb=False, manifest=None):
+    """Nitpick's settings as the build applies them. `manifest`: the release
+    being built (BUILD 922: a saved Diamond 2 means 1 only where the release
+    no longer offers 2)."""
+    import iro
     out = dict(settings or {})
     for k, (v, _why) in LOCKED.items():
         key = next((x for x in out if str(x).lower() == k.lower()), k)
         out[key] = v
     out.setdefault('ffnx_aspect_ratio', 0)
+    key = next((x for x in out if str(x).lower() == DIAMOND.lower()), None)
+    if (key is not None and out[key] == 2 and manifest is not None
+            and not _has_value(manifest, DIAMOND, 2)):
+        out[key] = 1
+    extra = list(out.get(iro.EXTRA_MODS_KEY, ()))
+    if SYW_FIELD_ID not in extra:
+        extra.append(SYW_FIELD_ID)
+    out[iro.EXTRA_MODS_KEY] = extra
     return out
+
+
+def fix_manifest(manifest):
+    """BUILD 922: Nitpick 1.84 left its Diamond WEAPON folders without the
+    option's gate (only the 60/30 FPS <Mod> test), so "No Change" would still
+    apply one. Put the option back in front: NITPICK-DIAMONDFMV != 0 AND the
+    mod's own test. Releases that still gate on the option are left alone."""
+    if manifest is None:
+        return manifest
+    import build
+    fixed = []
+    for folder, cond in manifest.folders:
+        top = folder.replace('\\', '/').split('/')[0].lower()
+        ids = {i.lower() for i in build._cond_option_ids(cond)}
+        if top == DIAMOND_FOLDER and cond and DIAMOND.lower() not in ids:
+            cond = '(%s != 0) AND (%s)' % (DIAMOND, cond)
+        fixed.append((folder, cond))
+    manifest.folders = fixed
+    return manifest
 
 
 def tex_scale():

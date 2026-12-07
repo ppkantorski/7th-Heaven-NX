@@ -78,6 +78,27 @@ SCENES = {
     # back for the scene up to the point where he is wielding a weapon".
     'midgal': {'AAAA': 'ZNAA', 'BHFF': 'ZNBH'},
 }
+# BUILD 924. The Lifestream (Mideel, Cloud's mind), the user (hardware
+# 2026-12-06): "from when they fall into the life stream to when they get out
+# (to after life2) ... cloud shouldnt be showing his weapon in any of this
+# lifestream flashback" (Zack's sword in nivgate2 stays). Every field of that
+# sequence whose model loader names Cloud's AAAA, and ONLY those used by the
+# Lifestream alone -- MEASURED from every MAPJUMP and gateway in the archive:
+#   life      <- ithos (Mideel)            zmind1 <- blackbgj, whitebg3
+#   zmind2    <- nivgate2                  zmind3 <- nivl_e2, nvmkin1
+#   nivgate2  <- zmind1, trackin2          nivl_e2 <- zmind2
+#   niv_ti4   <- zmind3, niv_ti3           niv_ti3 <- niv_ti4
+#   life2     -> ithill (back in Mideel)
+# The Nibelheim fields the Lifestream SHARES with the Kalm flashback (mtnvl2,
+# mtnvl3, nivl_2, nvmkin22, ...) keep the general model: there Cloud is the
+# player in SOLDIER uniform and carries his sword. ZNAA drops only the one
+# chest part AAAD1 (the back weapon in Chibi Fixes, Dynamic Weapons and
+# Ninostyle HD alike), never a bone or the body part, so no model can vanish
+# (contrast BUILD 919); where AAAD1 is absent the variant is an unchanged copy.
+LIFESTREAM = ('life', 'zmind1', 'zmind2', 'zmind3', 'nivgate2', 'nivl_e2',
+              'niv_ti3', 'niv_ti4', 'life2')
+for _f in LIFESTREAM:
+    SCENES[_f] = {'AAAA': 'ZNAA'}
 FACE_RE = r'^(eye|mouth)_%s(r?)_(\d+)\.tex$'
 
 
