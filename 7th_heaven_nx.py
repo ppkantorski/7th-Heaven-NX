@@ -1148,6 +1148,36 @@ def _mod_options_from_saved(mod, saved):
     if (_manifest_id(mod) == '2b25060c-c60e-426e-ac46-f85439e903e2'
             and 'efryt' not in stored and 'efryt fb' in stored):
         merged['efryt'] = stored['efryt fb']
+    return _offered_values(manifest, merged)
+
+
+def _offered_values(manifest, merged):
+    """BUILD 924: a value the installed release no longer offers is put on
+    one it does, so the options list never shows an unselectable entry.
+    Nitpick 1.84 dropped Diamond WEAPON's value 2 ("Diamond 60FPS"; the
+    folder now follows the 60/30 FPS mod by itself), so a saved or factory
+    2 -- still right for 1.82/1.83 -- is the same choice as 1 there.
+    Anything else falls back to the author's default."""
+    if manifest is None:
+        return merged
+    remap = {'nitpick-diamondfmv': {2: 1}}
+    for opt in getattr(manifest, 'options', None) or []:
+        vals = [v for v, _l in (opt.values or [])]
+        if not vals:
+            continue
+        key = next((k for k in merged if str(k).lower() == opt.id.lower()),
+                   None)
+        if key is None:
+            continue
+        cur = merged[key]
+        try:
+            cur_i = int(cur)
+        except (TypeError, ValueError):
+            continue
+        if cur_i in vals:
+            continue
+        alt = remap.get(opt.id.lower(), {}).get(cur_i)
+        merged[key] = alt if alt in vals else opt.default
     return merged
 
 
