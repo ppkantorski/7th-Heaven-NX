@@ -1326,6 +1326,10 @@ class Plan:
                 + sum(len(v) for v in self.chunks.values())
                 + len(self.echo_fields) + len(self.echo_kernel)
                 + len(self.music) + len(self.loose) + len(self.battle_bg)
+                # BUILD 924: movies are built too. Without them a build whose
+                # only content is a movie mod (Cosmos FMV alone) stopped at
+                # "Nothing to do -- these mods are FFNx-only".
+                + len(self.movies) + len(self.movie_audio)
                 + (1 if self.sfx else 0))
 
 
