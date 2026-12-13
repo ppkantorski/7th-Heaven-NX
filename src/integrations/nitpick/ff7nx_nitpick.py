@@ -142,19 +142,42 @@ def handles(mod):
     return (getattr(m, 'name', '') or '').strip().lower() == 'nitpick'
 
 
-def locked_option(mod, option_id, clb=False):
-    """Why a Nitpick option is greyed out, or None."""
+def _sywu_missing(option_id, active):
+    """Why an option is off for the enabled mods `active` (their IDs): a SYW
+    Unified fix whose mod is not enabled, or a conflicting mod that is. None
+    otherwise, or when `active` is unknown."""
+    if active is None:
+        return None
+    act = {str(a).lower() for a in active}
+    req = next((v for k, v in SYWU_REQUIRES.items()
+                if k.lower() == str(option_id).lower()), None)
+    if req is not None and req[0] not in act:
+        return 'Needs %s enabled' % req[1]
+    bad = next((v for k, v in CONFLICTS.items()
+                if k.lower() == str(option_id).lower()), None)
+    if bad is not None and bad[0] in act:
+        return 'Off with %s (it replaces Cloud\'s field model)' % bad[1]
+    return None
+
+
+def locked_option(mod, option_id, clb=False, active=None):
+    """Why a Nitpick option is greyed out, or None. `active`: the enabled
+    mods' IDs, when the caller knows them (BUILD 925)."""
     if not handles(mod):
         return None
     hit = next((v for k, v in LOCKED.items() if k.lower() == str(option_id).lower()), None)
-    return hit[1] if hit else None
+    if hit:
+        return hit[1]
+    return _sywu_missing(option_id, active)
 
 
-def locked_value(mod, option_id, clb=False):
+def locked_value(mod, option_id, clb=False, active=None):
     if not handles(mod):
         return None
     hit = next((v for k, v in LOCKED.items() if k.lower() == str(option_id).lower()), None)
-    return hit[0] if hit else None
+    if hit:
+        return hit[0]
+    return 0 if _sywu_missing(option_id, active) else None
 
 
 # BUILD 922: Nitpick 1.84 gates its seven background fixes on SYW Unified
@@ -168,6 +191,47 @@ SYW_FIELD_ID = '50000000-5555-ff75-5776-720000000002'
 # a saved 2 is the same choice as 1 now.
 DIAMOND = 'NITPICK-DIAMONDFMV'
 DIAMOND_FOLDER = 'world_model_diamond'
+
+
+# BUILD 925: Nitpick 2.01 ships each background fix twice -- a folder for SYW
+# Unified Field Textures (gated: SYW on AND Cosmos Limit Break off) and one
+# for Cosmos Limit Break (CLB on AND SYW off). With Cosmos on, counting SYW
+# as present (922, above) would switch BOTH off and every fix would vanish:
+# so SYW counts only where the release has no CLB folders (1.84 and
+# earlier) or Cosmos is off. ff7nx_nitpickbg patches whichever pages come.
+def has_clb_folders(manifest):
+    """True for a release that declares field-fix folders for Cosmos Limit
+    Break itself (Nitpick 2.01+)."""
+    for folder, cond in getattr(manifest, 'folders', None) or []:
+        top = folder.replace('\\', '/').split('/')[0].lower()
+        c = (cond or '').lower()
+        if (top.startswith('field_map_') and ('mod(%s)' % CLB_ID) in c
+                and ('not(mod(%s))' % CLB_ID) not in c):
+            return True
+    return False
+
+
+# BUILD 925: Nitpick 2.01's SYW Unified fixes are drawn for those mods'
+# textures and do nothing useful without them (its compatibility rules
+# require them; 7th Heaven would still apply the files). Off unless the mod
+# is enabled. {option: (mod ID, its name)}
+SYWU_REQUIRES = {
+    'SYWU-BATTLE': ('50000000-5555-ff75-5775-700000000001',
+                    'SYW Unified Battle Textures'),
+    'SYWU-SPELL': ('50000000-5555-ff75-5775-700000000003',
+                   'SYW Unified Spell Textures'),
+}
+
+
+# BUILD 925: Nitpick 2.01's Cloud Knee Fix is a whole field Cloud (char.lgp
+# AAAA.hrc, its parts, textures and four animations) for the game's own
+# model. Over Ninostyle Chibi it would put a full-size Cloud among the chibi
+# party and replace the skeleton Chibi's other parts (dynamic weapons) are
+# built for. Off while Ninostyle Chibi is enabled. {option: (mod ID, name)}
+CONFLICTS = {
+    'CLOUD-KNEE-FIX': ('2b25060c-c60e-426e-ac46-f85439e903e2',
+                       'Ninostyle Chibi'),
+}
 
 
 def _has_value(manifest, option_id, value):
@@ -191,8 +255,19 @@ def effective(settings, clb=False, manifest=None):
     if (key is not None and out[key] == 2 and manifest is not None
             and not _has_value(manifest, DIAMOND, 2)):
         out[key] = 1
+    active = getattr(iro, 'ACTIVE_MOD_IDS', None) or set()
+    if active:
+        for k, (mod_id, _name) in SYWU_REQUIRES.items():
+            key = next((x for x in out if str(x).lower() == k.lower()), None)
+            if key is not None and mod_id not in active:
+                out[key] = 0
+        for k, (mod_id, _name) in CONFLICTS.items():
+            key = next((x for x in out if str(x).lower() == k.lower()), None)
+            if key is not None and mod_id in active:
+                out[key] = 0
     extra = list(out.get(iro.EXTRA_MODS_KEY, ()))
-    if SYW_FIELD_ID not in extra:
+    clb_on = clb or CLB_ID in active
+    if SYW_FIELD_ID not in extra and not (clb_on and has_clb_folders(manifest)):
         extra.append(SYW_FIELD_ID)
     out[iro.EXTRA_MODS_KEY] = extra
     return out

@@ -6135,11 +6135,19 @@ def launch_ui():
             var = tk.StringVar(value=_opt_label(opt.label_for(current)))
             _clb = any(v.get() for f, v in enabled.items()
                        if 'limitbreak' in f.lower().replace(' ', '').replace('_', ''))
+            # BUILD 925: the enabled mods' IDs (Nitpick 2.01's SYW Unified
+            # fixes are greyed out when their SYW mod is not enabled)
+            _active = {_manifest_id(m) for m in mods
+                       if enabled.get(m.filename) is not None
+                       and enabled[m.filename].get()} - {''}
             locked = (ff7nx_esui.locked_option(mod, opt.id)
-                      or build.ff7nx_nitpick.locked_option(mod, opt.id, clb=_clb))
-            if locked and build.ff7nx_nitpick.locked_value(mod, opt.id, clb=_clb) is not None:
+                      or build.ff7nx_nitpick.locked_option(mod, opt.id, clb=_clb,
+                                                           active=_active))
+            if locked and build.ff7nx_nitpick.locked_value(
+                    mod, opt.id, clb=_clb, active=_active) is not None:
                 # BUILD 641: shown at the value the build applies
-                current = build.ff7nx_nitpick.locked_value(mod, opt.id, clb=_clb)
+                current = build.ff7nx_nitpick.locked_value(mod, opt.id, clb=_clb,
+                                                           active=_active)
                 var.set(_opt_label(opt.label_for(current)))
             # BUILD 877. ESUI battle options: only the values whose battle
             # ports are verified. One value: greyed out at it; several: the

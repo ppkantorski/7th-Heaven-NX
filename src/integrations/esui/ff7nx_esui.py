@@ -209,6 +209,46 @@ _COMPAT = {}
 VERIFIED_RELEASE = '2.966'
 
 
+def _release_hext_sha1(path):
+    """{entry path lower: sha1} of every HEXT file in a release (BUILD 925)."""
+    import hashlib
+    import iro
+    out = {}
+    for e in iro.list_entries(path):
+        n = e if isinstance(e, str) else e[0]
+        ln = n.replace('\\', '/').lower()
+        if '/hext/' in ln and ln.endswith(('.txt', '.hext')):
+            raw = iro.read_one(path, n)
+            out[ln] = hashlib.sha1(raw or b'').hexdigest()
+    return out
+
+
+def _content_match(mod, profiles):
+    """BUILD 925. A pin profile for a release whose mod.xml matches no
+    profile but whose HEXT files (every one, by content) and folder
+    declarations are exactly those of a release that has one. ESUI 2.970
+    changed mod.xml (a moved compatibility rule, FFNx's autosize value)
+    and art, but not one HEXT byte or folder of 2.9691: the pin is the
+    same. Anything less than an exact match pins nothing."""
+    man = getattr(mod, 'manifest', None)
+    if man is None or not getattr(man, 'folders', None):
+        return None
+    files = _release_hext_sha1(mod.path)
+    declared = {f.replace('\\', '/').lower() for f, _c in man.folders}
+    for key, prof in profiles.items():
+        want = prof.get('hext_files')
+        if not want or want != files:
+            continue
+        if any(f.replace('\\', '/').lower() not in declared
+               for f in prof['folders']):
+            continue
+        out = dict(prof)
+        out['matched_release'] = prof['release']
+        out['release'] = (getattr(man, 'version', '') or '?').strip()
+        return out
+    return None
+
+
 def compat(mod):
     """The pin profile for `mod`'s release, or None."""
     import hashlib
@@ -223,6 +263,11 @@ def compat(mod):
             raw = iro.read_one(path, 'mod.xml')
             if raw is not None:
                 prof = C.PROFILES.get(hashlib.sha1(raw).hexdigest())
+            # BUILD 925: the verified release itself is never pinned
+            ver = (getattr(getattr(mod, 'manifest', None), 'version', '')
+                   or '').strip()
+            if prof is None and raw is not None and ver and ver != VERIFIED_RELEASE:
+                prof = _content_match(mod, C.PROFILES)
         except Exception:                                       # noqa: BLE001
             prof = None
         _COMPAT[path] = prof
@@ -305,6 +350,10 @@ def plan_for(mod, settings, read=None, log=lambda *_: None):
         log('Enhanced Stock UI %s: pinned to the verified %s layout '
             '(BUILD 752) -- every ported screen and fix applies as before'
             % (prof['release'], prof['pinned_to']))
+        if prof.get('matched_release'):
+            log('  (BUILD 925: no profile for this mod.xml; its HEXT files and '
+                'folders are exactly %s\'s, so %s\'s pin is used)'
+                % (prof['matched_release'], prof['matched_release']))
     elif (getattr(getattr(mod, 'manifest', None), 'version', VERIFIED_RELEASE)
           or VERIFIED_RELEASE).strip() != VERIFIED_RELEASE:
         log('! Enhanced Stock UI %s: not a release the ports were verified on '

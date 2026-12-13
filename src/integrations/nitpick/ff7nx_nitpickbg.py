@@ -44,7 +44,7 @@ import struct
 import numpy as np
 
 CLB_ID = '7c6a0289-ae89-411d-836a-531e78938401'
-VERSION = 'nitpickbg-10'
+VERSION = 'nitpickbg-11'   # BUILD 925: 'exact' areas (Nitpick 2.01 CLB edits)
 LAYOUT_MEDIAN = 12.0
 CELL_MIN = 10.0
 # BUILD 643b: the user -- "these fixes are meant to be precise to what they
@@ -68,6 +68,12 @@ FIX_AREAS = {
     ('mds7', 2): ((13, 14, 1, 9), (2, 2, 5, 6, 'all'), (13, 13, 5, 5, 'all')),
     ('mds7pb_1', 3): (5, 7, 10, 13),
     ('md8_2', 1): (6, 6, 11, 13, 'px'),
+    # BUILD 925: Nitpick 2.01's Cosmos Limit Break edit of the Fountain Plaza
+    # clock (Midgar_Clock_Fix_CLB): Cosmos's own page 2 with only the clock
+    # faces' hands redrawn (12:09), every other pixel Cosmos's. Taken pixel
+    # for pixel, and only from a page drawn on Cosmos's ('exact'): the SYW
+    # page of 1.84 and earlier lays page 2 out differently and is not used.
+    ('md8_3', 2): (4, 6, 7, 14, 'exact'),
 }
 # BUILD 644d: the bar sign's GLOW. The sign is lit by additive layer-2 tiles
 # that animate onto page 15 (palettes 0, 11, 14 -- Limit Break AA's frames).
@@ -119,6 +125,8 @@ def patch_cells(nit, clb, area=None):
     """(merged RGBA or None, n cells, verdict) for one page; `area` limits
     the fix to page cells (r0, r1, c0, c1), inclusive."""
     from PIL import Image
+    if area is not None and len(area) == 5 and area[4] == 'exact':
+        return _patch_exact(nit, clb, area[:4])
     if nit.shape[:2] != clb.shape[:2]:
         nit = np.asarray(Image.fromarray(nit).resize(
             (clb.shape[1], clb.shape[0]), Image.LANCZOS))
@@ -175,6 +183,37 @@ def patch_cells(nit, clb, area=None):
     return out, n, '%d cell(s)' % n
 
 
+# 'exact' areas: the page must be Cosmos's own outside the area (at most this
+# share of its pixels differing by more than EXACT_TOL in any channel)
+EXACT_TOL = 8
+EXACT_OUTSIDE = 0.001
+
+
+def _patch_exact(nit, clb, area):
+    """BUILD 925. A page an author drew ON Cosmos's page (Nitpick 2.01's
+    CLB edits): every pixel inside `area` that differs is taken, nothing
+    outside it; refused unless the page outside the area is Cosmos's."""
+    if nit.shape != clb.shape:
+        return None, 0, 'Cosmos lays this page out differently'
+    h, w = clb.shape[:2]
+    if h % GRID or w % GRID:
+        return None, 0, 'odd size'
+    ch, cw = h // GRID, w // GRID
+    r0, r1, c0, c1 = area
+    d = np.abs(nit.astype(np.int16) - clb.astype(np.int16)).max(2)
+    inside = np.zeros(d.shape, bool)
+    inside[r0 * ch:(r1 + 1) * ch, c0 * cw:(c1 + 1) * cw] = True
+    if float((d[~inside] > EXACT_TOL).mean()) > EXACT_OUTSIDE:
+        return None, 0, 'not drawn on Cosmos\'s page; Cosmos\'s kept'
+    hit = (d > 0) & inside
+    if not hit.any():
+        return None, 0, 'no fix on this page'
+    out = clb.copy()
+    out[hit] = nit[hit]
+    n = int(hit.reshape(GRID, ch, GRID, cw).any((1, 3)).sum())
+    return out, n, '%d cell(s), drawn on Cosmos\'s page' % n
+
+
 def _patch_pixels(nit, clb, area, ch, cw):
     from PIL import Image, ImageFilter
     r0, r1, c0, c1 = area
@@ -226,7 +265,8 @@ def build_overlay(nit_path, nit_allowed, clb_path, clb_allowed, cache_root,
            for p in (nit_path, clb_path)]
     key = _key(VERSION, sig, sorted(nit_allowed or []), sorted(clb_allowed or []),
                LAYOUT_MEDIAN, CELL_MIN, MAX_CELLS, sorted(FIX_AREAS.items()),
-               sorted(GLOW_TRIMS.items()), PX_DIFF, PX_GROW)
+               sorted(GLOW_TRIMS.items()), PX_DIFF, PX_GROW, EXACT_TOL,
+               EXACT_OUTSIDE)
     root = os.path.join(cache_root, key)
     done = os.path.join(root, '.done')
     report = os.path.join(root, 'report.json')

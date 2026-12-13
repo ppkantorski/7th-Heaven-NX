@@ -48,6 +48,8 @@
     "NITPICK-BGMRKT4": 1,
     "NITPICK-BGMDS5_5": 1,
     "NITPICK-BGJAIL2": 1,
+    "SYWU-BATTLE": 0,
+    "SYWU-SPELL": 1,
     "Title Screen Music": 0,
     "NITPICK-TITLEMUSIC": 0,
     "PS1Style": 0,
@@ -55,7 +57,8 @@
     "LIGHT-WORLD": 0,
     "PIXELBACK": 0,
     "UWBACK": 0,
-    "PBS": 0
+    "PBS": 0,
+    "CLOUD-KNEE-FIX": 0
    }
   },
   "Enhanced Stock UI-rel2": {

@@ -1388,6 +1388,44 @@ def _echo_s_kernel_name(mod, rel):
     return low if low in ECHO_S_KERNEL_FILES else None
 
 
+def _spell_tail(rel):
+    """The path of a spell DDS below its `magic` directory, lower case: the
+    path 7th Heaven's virtual file system serves it at."""
+    parts = rel.replace('\\', '/').lower().split('/')
+    if 'magic' not in parts[:-1]:
+        return None
+    return '/'.join(parts[parts.index('magic') + 1:])
+
+
+def spell_dds_by_priority(spell_dds, log=lambda *_: None):
+    """BUILD 925. Two mods shipping the SAME spell file (same path below
+    `magic/`) are one file in 7th Heaven: the higher-priority mod's. Nitpick
+    2.01's Shadow Flare fix (magic/ff7/data/battle/blue/sflea/flea_4_00.dds,
+    flea_5_00.dds) replaces SYW Unified Spells' own two; left to
+    ff7nx_spelltex.route's content vote, either could land. `spell_dds` is
+    in build order (later = higher priority); files of one mod are never
+    dropped against each other."""
+    winner = {}
+    for rel, _full, mod in spell_dds:
+        key = _spell_tail(rel)
+        if key is not None:
+            winner[key] = mod
+    out, dropped = [], {}
+    for rel, full, mod in spell_dds:
+        key = _spell_tail(rel)
+        w = winner.get(key) if key is not None else None
+        if w is not None and w is not mod:
+            name = getattr(mod, 'filename', '?')
+            dropped.setdefault((name, getattr(w, 'filename', '?')), 0)
+            dropped[(name, getattr(w, 'filename', '?'))] += 1
+            continue
+        out.append((rel, full, mod))
+    for (loser, win), n in sorted(dropped.items()):
+        log('  spell textures: %d of %s replaced by %s (higher priority)'
+            % (n, loser, win))
+    return out
+
+
 def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
                music_names=None, runtime_read=None):
     """
@@ -2182,6 +2220,12 @@ def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
             # path (mark.dat, the target marker -- Nitpick's "Remove Marker").
             if holder and (ext == '.bin'
                            or (holder == 'battle' and ext == '.dat')):
+                # BUILD 925: Nitpick 2.01 ships its Violet marker as
+                # battle/mark_violet.dat -- a name the game never opens (in
+                # 7th Heaven too). It is the marker: serve it as mark.dat.
+                if (holder == 'battle' and ff7nx_nitpick.handles(mod)
+                        and re.match(r'^mark_[a-z]+\.dat$', low)):
+                    low = 'mark.dat'
                 plan.loose[(holder, low)] = (full, mod)
                 continue
 
@@ -9506,6 +9550,7 @@ def _build_inplace_archive(name, archive_path, mod_files, romfs, log,
     # guess between duplicates.
     spell_payloads = {}
     if spell_dds:
+        spell_dds = spell_dds_by_priority(spell_dds, log)       # BUILD 925
         targets, report = ff7nx_spelltex.route(
             archive, [(rel, full) for rel, full, _mod in spell_dds], log)
         spell_payloads, spell_tables, sstats = ff7nx_spelltex.convert(
