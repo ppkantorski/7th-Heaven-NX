@@ -54,7 +54,6 @@ The **Install Mods** window lists every mod below and fetches it from the 7th He
 | [Tsunamods] Enhanced Stock UI | Menus, fonts, battle UI | Chrysalis |
 | [Tsunamods] Echo-S | Voice acting | Tsunamods Team |
 | Cosmos FMV (30 fps) | Movies | Cosmos, Satsuki Yatoshi, NiNoStyle, Kaldarasha |
-| Double Input Bugfix (and menu input QoL) | Gameplay | Dig (aka potus-barret) |
 | [Tsunamods] Idle Animations - 60fps | Animations | Orichalcon |
 | 60/30 FPS Gameplay | Frame rate | Vertex2995, Obesebear, Kaldarasha |
 | Ninostyle Chibi Fixes and Additions | Field models | htp314 |
