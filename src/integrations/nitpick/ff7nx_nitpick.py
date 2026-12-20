@@ -218,6 +218,8 @@ def has_clb_folders(manifest):
 SYWU_REQUIRES = {
     'SYWU-BATTLE': ('50000000-5555-ff75-5775-700000000001',
                     'SYW Unified Battle Textures'),
+    'NITPICK-BATTLEBG': ('50000000-5555-ff75-5775-700000000001',
+                         'SYW Unified Battle Textures'),   # BUILD 926: 2.02
     'SYWU-SPELL': ('50000000-5555-ff75-5775-700000000003',
                    'SYW Unified Spell Textures'),
 }
@@ -251,6 +253,10 @@ def effective(settings, clb=False, manifest=None):
         key = next((x for x in out if str(x).lower() == k.lower()), k)
         out[key] = v
     out.setdefault('ffnx_aspect_ratio', 0)
+    # BUILD 926: 2.02 gates the Ultima Weapon title on `ff7_psx_mode = 0`.
+    # That is FFNx's PSX mode (PIXELBACK 2, locked off here), not an option of
+    # the mod: unset it read as false and the title picture was gone.
+    out.setdefault('ff7_psx_mode', 0)
     key = next((x for x in out if str(x).lower() == DIAMOND.lower()), None)
     if (key is not None and out[key] == 2 and manifest is not None
             and not _has_value(manifest, DIAMOND, 2)):
@@ -290,6 +296,91 @@ def fix_manifest(manifest):
         fixed.append((folder, cond))
     manifest.folders = fixed
     return manifest
+
+
+# BUILD 926: the Cloud Knee Fix's animations are the game's 30 FPS ones, and
+# Nitpick outranks the 60/30 FPS mod, whose versions of the same files have
+# 2n-1 frames. Full 60 FPS steps through a file twice as fast, so Cloud and
+# the NPCs sharing his skeleton would walk and gesture at double speed.
+KNEE_FOLDER = 'field_model_cloud/'
+FPS_MOD_ID = 'c0d1e191-a251-465d-8a3c-a3be5366d849'
+ANIM_HEADER = 36
+
+
+def _anim_shape(raw):
+    """(frames, floats per frame) of a field .a file, or None."""
+    if len(raw) < ANIM_HEADER:
+        return None
+    _v, frames, bones = struct.unpack_from('<3I', raw)
+    floats = 6 + 3 * bones            # root angles, root position, bones
+    if len(raw) != ANIM_HEADER + 4 * frames * floats:
+        return None
+    return frames, floats
+
+
+def double_frames(raw):
+    """A field animation with a frame halfway between each two (n -> 2n-1),
+    as the 60/30 FPS mod makes its own. Angles take the short way round."""
+    frames, floats = _anim_shape(raw)
+    rows = [struct.unpack_from('<%df' % floats, raw, ANIM_HEADER + 4 * floats * i)
+            for i in range(frames)]
+    out = []
+    for i, row in enumerate(rows):
+        if i:
+            mid = []
+            for k, (a, b) in enumerate(zip(rows[i - 1], row)):
+                d = b - a
+                if not 3 <= k < 6:
+                    d = (d + 180.0) % 360.0 - 180.0
+                mid.append(a + d / 2)
+            out.append(mid)
+        out.append(row)
+    head = bytearray(raw[:ANIM_HEADER])
+    struct.pack_into('<I', head, 4, len(out))
+    return bytes(head) + b''.join(struct.pack('<%df' % floats, *r) for r in out)
+
+
+def retime_knee_fix(bucket, mods, settings_by_mod, cache_dir, read=None,
+                    log=lambda *_: None):
+    """Replace the knee fix's animations in `bucket` (char.lgp's {name:
+    (file, mod)}) by 2n-1 frame ones where the active 60/30 FPS mod has the
+    same file at that length. Returns how many."""
+    ours = {n: (src, mod) for n, (src, mod) in bucket.items()
+            if n.endswith('.a') and mod is not None and handles(mod)
+            and KNEE_FOLDER in _norm(src)}
+    fps = next((m for m in mods if (getattr(getattr(m, 'manifest', None),
+                'mod_id', '') or '').lower() == FPS_MOD_ID), None)
+    if not ours or fps is None:
+        return 0
+    lengths = {}
+    for rel, full, _o in fps.files_for(settings_by_mod.get(fps.filename, {}),
+                                       read=read):
+        name = os.path.basename(rel.replace('\\', '/')).lower()
+        if name in ours:
+            with open(full, 'rb') as f:
+                lengths.setdefault(name, set()).add(
+                    struct.unpack('<2I', f.read(8))[1])
+    done = 0
+    for name, (src, mod) in sorted(ours.items()):
+        with open(src, 'rb') as f:
+            raw = f.read()
+        shape = _anim_shape(raw)
+        # aaff/aaga have a second, ChaOS variant one or more frames longer
+        if shape is None or shape[0] < 2 or \
+                2 * shape[0] - 1 not in lengths.get(name, ()):
+            continue
+        os.makedirs(cache_dir, exist_ok=True)
+        path = os.path.join(cache_dir, '%s.%s.a' % (
+            name[:-2], hashlib.sha256(b'knee-60-1' + raw).hexdigest()[:24]))
+        if not os.path.isfile(path):
+            with open(path + '.tmp', 'wb') as f:
+                f.write(double_frames(raw))
+            os.replace(path + '.tmp', path)
+        bucket[name] = (path, mod)
+        done += 1
+    if done:
+        log('  Nitpick Cloud Knee Fix: %d animation(s) brought to 60 FPS' % done)
+    return done
 
 
 def tex_scale():

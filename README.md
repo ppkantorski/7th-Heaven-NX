@@ -27,7 +27,7 @@ On PC, mods like Cosmo Memory, Echo-S and Enhanced Stock UI depend on FFNx, a re
 
 ### For Players
 - Runs the mods you already know from 7th Heaven, built from the same `.iro` packages
-- **Install Mods** window that checks the 7th Heaven catalogs, then installs or updates every supported mod in one click. Untick a mod to leave it out of Install all (remembered between runs), and **Open mods folder** takes you straight to your `mods/`
+- **Install Mods** window that checks the 7th Heaven catalogs, then installs or updates every supported mod in one click. Untick a mod to leave it out of Install all (remembered between runs), and **Open mods folder** takes you straight to your `mods/`. A mod version newer than the one tested with 7th Heaven NX is marked **(Untested)**
 - Per-mod options, the same ones 7th Heaven shows, with a *Modifies* column so you can see which parts of the game each choice touches
 - Load order resolved exactly like 7th Heaven (category auto-sort, first match wins), so conflicts come out the same as on PC
 - **16:9 widescreen** across fields, battles, the world map and movies, using each mod's own widescreen config
@@ -188,6 +188,8 @@ Open **Settings** from the main window.
   - **360° movement**, **Disable auto-run**, **Disable the right-stick cheat**
 - **Voice**
   - **Dialogue loudness**: evens out Echo-S lines. Even, louder, quieter, or off
+- **Storage**
+  - **Switch 2 packed RomFS (kaiHEN)**: off by default, and only for a Switch 2 running kaiHEN. Also writes `sdout_switch2/`, with the whole game and your mods in one image (about 15 GB with the full mod list); copy its contents to the SD card instead of `sdout/`
 
 **About Dev**, in the bottom-left corner of Settings, has a short page about the developer.
 

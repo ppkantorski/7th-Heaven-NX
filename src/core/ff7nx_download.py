@@ -64,6 +64,13 @@ SUBSCRIPTIONS = (
                      'releases/download/canary/sega.xml'),
 )
 SOURCES_JSON = os.path.join(nxpaths.APP, 'data', 'mod_sources.json')
+# BUILD 926: the newest version of each mod that was tested with this program.
+# Read from the repository's main branch, so a commit there reaches everyone
+# without a release; tools/mark_tested.py writes it.
+TESTED_NAME = 'tested_mods.json'
+TESTED_URL = ('https://raw.githubusercontent.com/ppkantorski/7th-Heaven-NX/'
+              'main/data/' + TESTED_NAME)
+TESTED_JSON = os.path.join(nxpaths.APP, 'data', TESTED_NAME)
 CATALOG_CACHE = os.path.join(nxpaths.ROOT, 'cache', '_catalogs')
 USER_AGENT = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
               'AppleWebKit/537.36 (KHTML, like Gecko) 7thHeavenNX')
@@ -182,6 +189,41 @@ def load_sources(include_builtin=False):
     return [m for m in mods if not m.get('builtin')]
 
 
+def _read_tested(data):
+    doc = json.loads(data)
+    mods = {str(k).lower(): str(v['version']) for k, v in doc['mods'].items()}
+    return str(doc.get('updated', '')), mods
+
+
+def load_tested(refresh=True, log=lambda *_: None):
+    """{catalog id: newest tested version}. The repository's copy, the one
+    kept from the last check, or the one this program shipped with: the
+    latest "updated" wins, the first of those on a tie. {} when none can be
+    read, and then nothing is called untested."""
+    cached = os.path.join(CATALOG_CACHE, TESTED_NAME)
+    best = None
+    if refresh:
+        try:
+            with _open(TESTED_URL) as resp:
+                data = resp.read()
+            best = _read_tested(data)               # never cache a bad copy
+            os.makedirs(CATALOG_CACHE, exist_ok=True)
+            with open(cached + '.part', 'wb') as f:
+                f.write(data)
+            os.replace(cached + '.part', cached)
+        except Exception as exc:                               # noqa: BLE001
+            log('tested mod versions: could not refresh (%s)' % exc)
+    for path in (cached, TESTED_JSON):
+        try:
+            with open(path, 'rb') as f:
+                got = _read_tested(f.read())
+        except Exception:                                      # noqa: BLE001
+            continue
+        if best is None or got[0] > best[0]:
+            best = got
+    return best[1] if best else {}
+
+
 # ------------------------------------------------------------ versions
 
 def _dec(text):
@@ -189,6 +231,12 @@ def _dec(text):
         return decimal.Decimal(str(text).strip().replace(',', '.'))
     except (decimal.InvalidOperation, ValueError):
         return None
+
+
+def is_untested(version, tested):
+    """True when `version` is newer than the tested one. Unknown: False."""
+    return bool(tested and version and version != '?'
+                and is_newer(version, tested))
 
 
 def is_newer(latest, installed):

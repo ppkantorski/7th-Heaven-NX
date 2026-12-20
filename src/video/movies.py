@@ -840,7 +840,7 @@ def source_key(path, extra=''):
 def convert(src, dest, vanilla=None, quality=QUALITY_DEFAULT,
             preset=TARGET_PRESET, target_fps=None, fit=FIT_DEFAULT,
             colour=COLOUR_DEFAULT, music=None, voice=None,
-            voice_balance=None, log=lambda *_: None):
+            voice_balance=None, mute=False, log=lambda *_: None):
     """
     Write `dest` (.mp4) from `src`, in the shape the Switch port plays.
 
@@ -852,6 +852,9 @@ def convert(src, dest, vanilla=None, quality=QUALITY_DEFAULT,
     `music` and `voice` are FFNx's two movie-audio layers, if the mods
     shipped them: `music` REPLACES this movie's soundtrack and `voice` is
     mixed on top at a measured level. See THE MOVIE AUDIO LAYER.
+
+    `mute` writes the picture only, whatever sound the inputs have. See
+    MOVIES THE GAME LOOPS HAVE NO SOUND.
 
     Returns a dict describing what happened, or raises.
     """
@@ -879,8 +882,10 @@ def convert(src, dest, vanilla=None, quality=QUALITY_DEFAULT,
         music = None
     if voice and not os.path.exists(voice):
         voice = None
+    if mute:
+        music = voice = None
     borrow_audio = (not info['has_audio']) and van is not None \
-        and van['has_audio'] and not music
+        and van['has_audio'] and not music and not mute
 
     # Which input is the BED -- the thing the voice is balanced against and
     # the thing that is heard when there is no voice.
@@ -893,7 +898,7 @@ def convert(src, dest, vanilla=None, quality=QUALITY_DEFAULT,
         bed = ('1:a:0', vanilla, '0:a:0')
     elif music:
         bed = (None, music, None)      # index filled in below
-    elif info['has_audio']:
+    elif info['has_audio'] and not mute:
         bed = ('0:a:0', src, '0:a:0')
     else:
         bed = None
@@ -1073,6 +1078,7 @@ def convert(src, dest, vanilla=None, quality=QUALITY_DEFAULT,
         'fps': fps, 'quality': quality, 'crf': crf,
         'doubled': bool(target_fps) and info['fps'] < target_fps - 0.01,
         'borrowed_audio': borrow_audio,
+        'muted': bool(mute) and info['has_audio'],
         'music': music, 'voice': voice,
         'voice_gain': gain if (voice_index is not None or solo_voice)
         else None,
@@ -1149,6 +1155,46 @@ def describe_source(info):
 # measured on hardware (SHA-1 below, 39 frames). SEVENTH_NX_NO_LOOP_CLOSE=1
 # disables.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# BUILD 926. MOVIES THE GAME LOOPS HAVE NO SOUND.
+#
+# Report (a player, lastmap, the floating party before Bizarro Sephiroth):
+# every few seconds the picture and the voices stop for a few seconds, at
+# even intervals, while the music or effects carry on.
+#
+# The movie opener (x86 0x40AFE5) asks the player to LOOP five movie numbers:
+# disc 2's 0x2A and disc 3's 0x14, 0x15, 0x17, 0x1C -- white2, last4_2,
+# last4_3, lastmap. In the game's own files all four are silent, and so are
+# Cosmos FMV30's. Cosmo Memory has a soundtrack for lastmap, which the movie
+# audio layer muxed in: the only one of the four to reach the console with
+# sound.
+#
+# What the port's player does at a loop (read in the module, not measured on
+# hardware): the end is state 9, set when the end-of-sound flag (+0x4CC) and
+# the end-of-picture flag (+0x4CD) are both up (+0x112C88C / +0x112C8AC). A
+# silent movie has +0x4CC up from the start, so only the last picture ends
+# it. Neither flag is cleared by the restart (+0x112C580), only when a movie
+# is prepared, so from the second pass on a movie WITH sound ends as soon as
+# its sound is queued, while pictures are still in the decoder. The restart
+# empties the picture list (+0x11319B0) before it flushes the decoder, so a
+# late picture can be left at the head of the new pass; it is not due until
+# the clock gets there (+0x11311B8), and fw_movie_update waits for it on the
+# main thread. lastmap is 7.8 s long.
+#
+# So a looping movie is built as the game ships it: picture only.
+# SEVENTH_NX_LOOP_MOVIE_SOUND=1 keeps the sound.
+# ---------------------------------------------------------------------------
+LOOPING_STEMS = ('last4_2', 'last4_3', 'lastmap', 'white2')
+LOOP_SOUND_ENV = 'SEVENTH_NX_LOOP_MOVIE_SOUND'
+LOOP_MUTE_TAG = 'loopmute1'
+
+
+def loop_mute_wanted(stem):
+    on = os.environ.get(LOOP_SOUND_ENV, '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    return (not on) and stem.lower() in LOOPING_STEMS
+
+
 LOOP_CLOSE_STEMS = ('last4_2', 'last4_3')
 LOOP_CLOSE_ENV = 'SEVENTH_NX_NO_LOOP_CLOSE'
 LOOP_CLOSE_TAG = 'loopclose3'

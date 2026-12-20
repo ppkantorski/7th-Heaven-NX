@@ -89,7 +89,10 @@ def test_the_base_folder_wins_over_an_alternate_outfit(b):
     build runs `Barret = 0`, so the plain one is the correct answer and plain
     path order -- which picks Advent Children -- is the wrong one.
     """
-    found = b._find_in_mod_trees(_mods(), {'sbad.tex'}, 'char')
+    # a build passes only the mods that are on; Ninostyle HD, a separate mod
+    # that may also be in the cache, has an sbad.tex of its own
+    mods = [m for m in _mods() if 'chibi' in os.path.basename(m.cache).lower()]
+    found = b._find_in_mod_trees(mods, {'sbad.tex'}, 'char')
     if not found:
         pytest.skip('this cache does not carry Ninostyle')
     path, where = found['sbad.tex']

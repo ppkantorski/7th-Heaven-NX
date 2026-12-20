@@ -104,3 +104,24 @@ def test_sign_glow_feathers_above_the_board():
     assert (out[64:128, 0:448] == img[64:128, 0:448]).all()   # others untouched
     assert (out[..., :3] == img[..., :3]).all()
     assert NB.GLOW_TRIMS == {}        # 644g: Cosmos's own glow is kept
+
+
+def test_925_exact_area_takes_a_page_drawn_on_cosmos():
+    """Nitpick 2.01's CLB clock: Cosmos's page with only the hands redrawn."""
+    import numpy as np
+    import ff7nx_nitpickbg as NB
+    rng = np.random.default_rng(1)
+    clb = rng.integers(0, 255, (1024, 1024, 4), dtype=np.uint8)
+    nit = clb.copy()
+    nit[300:330, 500:540] = 0                 # inside rows 4-6, cols 7-14
+    out, n, why = NB.patch_cells(nit, clb, (4, 6, 7, 14, 'exact'))
+    assert out is not None and (out == nit).all() and 'Cosmos' in why
+    # a page laid out differently (1.84's SYW page) is refused
+    other = rng.integers(0, 255, (1024, 1024, 4), dtype=np.uint8)
+    assert NB.patch_cells(other, clb, (4, 6, 7, 14, 'exact'))[0] is None
+    # differences outside the area are never taken
+    nit2 = nit.copy()
+    nit2[10, 10] = 0
+    out2, _n, _w = NB.patch_cells(nit2, clb, (4, 6, 7, 14, 'exact'))
+    assert (out2[10, 10] == clb[10, 10]).all()
+    assert NB.patch_cells(clb.copy(), clb, (4, 6, 7, 14, 'exact'))[0] is None

@@ -41,6 +41,7 @@ USER_KEYS = frozenset((
     'no_cheats',
     'compact_cache',                # BUILD 848: Storage > Compact cache after build
     'changes_folder',               # BUILD 869: Storage > Write a changes folder
+    'packed_romfs',                 # BUILD 926: Storage > Switch 2 packed RomFS
     'voice_normalize',
     'voice_auto_delay',             # BUILD 904: Voice > Auto-Text Advance delay
     'dock_resolution',              # BUILD 762: output resolution

@@ -1074,6 +1074,7 @@ COMMIT_API = 'https://api.github.com/repos/%s/commits/%%s' % REPO
 # Never written by a source update: the user's data and per-machine files
 # (the repository's own .gitignore says the same).
 SOURCE_KEEP = ('dump/', 'mods/', 'cache/', 'sdout/', 'sdout_changes/',
+               'sdout_switch2/', 'sdout_switch2.partial/',
                'game_data_files/', 'repos/', 'attic/', 'release/',
                'modules/', 'ffmpeg/', '.venv/', '.nx_update/', '.git/',
                'shaders/stock/', 'settings.json', 'sdout_changes.txt',

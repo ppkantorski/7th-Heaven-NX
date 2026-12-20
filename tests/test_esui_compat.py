@@ -1,4 +1,5 @@
-"""BUILD 752: ESUI 2.968 pinned to the verified 2.966 layout.
+"""BUILD 752: ESUI 2.968 pinned to the verified 2.966 layout. BUILD 925:
+2.970, and a release whose HEXT and folders match a pinned one.
 
 Licensed under GPLv3
 Copyright (c) 2026 ppkantorski
@@ -80,11 +81,57 @@ class EsuiCompat(unittest.TestCase):
     def test_defaults_are_identical(self):
         self.check({})
 
-    def test_the_profile_is_keyed_on_the_new_mod_xml(self):
-        import ff7nx_esui_compat as C
-        h = hashlib.sha1(iro.read_one(NEW, 'mod.xml')).hexdigest()
-        self.assertIn(h, C.PROFILES)
-        self.assertEqual(C.PROFILES[h]['pinned_to'], E.VERIFIED_RELEASE)
+    def test_the_new_release_is_pinned(self):
+        # by its mod.xml, or (BUILD 925; 2.9701 is one) by its contents
+        m = build.Mod(NEW, tempfile.mkdtemp())
+        m._load_manifest()
+        E._COMPAT.clear()
+        prof = E.compat(m)
+        self.assertIsNotNone(prof)
+        self.assertEqual(prof['pinned_to'], E.VERIFIED_RELEASE)
+
+    def _relabelled(self, hext_edit=False):
+        """BUILD 925: NEW as a folder of file links with a different mod.xml
+        (a later release that changed nothing the pin depends on), and
+        optionally one HEXT file changed."""
+        import shutil, subprocess
+        d = tempfile.mkdtemp()
+        dst = os.path.join(d, 'Enhanced Stock UI-rel2')
+        subprocess.check_call(['cp', '-rs', os.path.abspath(NEW), dst])
+        xml = iro.read_one(NEW, 'mod.xml').replace(
+            b'</ModInfo>', b'<!-- a later release -->\n</ModInfo>')
+        os.remove(os.path.join(dst, 'mod.xml'))
+        open(os.path.join(dst, 'mod.xml'), 'wb').write(xml)
+        if hext_edit:
+            rel = next(n for n in iro.list_entries(dst)
+                       if '/hext/' in n.replace('\\', '/').lower())
+            p = os.path.join(dst, *rel.replace('\\', '/').split('/'))
+            data = open(p, 'rb').read() + b'\n# changed\n'
+            os.remove(p)
+            open(p, 'wb').write(data)
+        self.addCleanup(shutil.rmtree, d, True)
+        return dst
+
+    def test_an_unknown_mod_xml_with_the_same_hext_is_pinned(self):
+        global NEW
+        keep = NEW
+        try:
+            NEW = self._relabelled()
+            a, _ = state(OLD, self.OPTS)
+            b, logs = state(NEW, self.OPTS)
+            for k in a:
+                self.assertEqual(a[k], b[k], k)
+            self.assertTrue(any('pinned to the verified 2.966' in l for l in logs))
+            self.assertTrue(any('HEXT files and folders are exactly' in l for l in logs))
+        finally:
+            NEW = keep
+
+    def test_an_unknown_mod_xml_with_changed_hext_is_not_pinned(self):
+        p = self._relabelled(hext_edit=True)
+        m = build.Mod(p, tempfile.mkdtemp())
+        m._load_manifest()
+        E._COMPAT.clear()
+        self.assertIsNone(E.compat(m))
 
     def test_the_old_release_is_untouched(self):
         m = build.Mod(OLD, tempfile.mkdtemp())

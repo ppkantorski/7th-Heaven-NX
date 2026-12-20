@@ -147,6 +147,7 @@ import ff7nx_winwait
 import ff7nx_lighttile
 import ff7nx_tunnelgate
 import ff7nx_bridgefan
+import ff7nx_keyholefloor
 import ff7nx_langfields
 import ff7nx_forcelang
 import ff7nx_chunkparallax
@@ -1203,7 +1204,7 @@ def _minigame_direct_hits(rel, hits):
     return [a for a in hits if a not in _MINIGAME_FOLDER_ARCHIVES]
 
 
-_COND_TERM = re.compile(r'([^()]+?)\s*(?:!=|=)\s*\d+')
+_COND_TERM = re.compile(r'([^()]+?)\s*(?:<=|>=|!=|=|<|>)\s*-?\d+')
 _COND_JOIN = re.compile(r'\b(?:AND|OR|NOT)\b', re.I)
 
 
@@ -1454,6 +1455,23 @@ def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
     # BUILD 922: <Mod> conditions (Nitpick 1.84) test the enabled mods
     iro.ACTIVE_MOD_IDS = {(getattr(getattr(m, 'manifest', None), 'mod_id', '')
                            or '').lower() for m in mods} - {''}
+    # BUILD 926: and their options, for <Option Mod="GUID"> conditions. An
+    # option never set has its default, as in 7th Heaven.
+    iro.ACTIVE_MOD_OPTIONS = {}
+    for mod in mods:
+        manifest = getattr(mod, 'manifest', None)
+        if (getattr(manifest, 'mod_id', '') or '') == '':
+            continue
+        values = dict(manifest.defaults()) if hasattr(manifest, 'defaults') \
+            else {}
+        by_fold = {str(k).casefold(): k for k in values}
+        for k, v in settings_by_mod.get(mod.filename, {}).items():
+            values[by_fold.get(str(k).casefold(), k)] = v
+        iro.ACTIVE_MOD_OPTIONS[manifest.mod_id.lower()] = values
+        for tag in sorted(getattr(manifest, 'unknown_conditions', ())):
+            log('! %s: its mod.xml uses a condition this version does not '
+                'know (<%s>) -- the folders it gates are always applied'
+                % (getattr(mod, 'display_name', mod.filename), tag))
     # BUILD 641: Nitpick's greyed-out options are forced and its folders
     # resolved for the Switch (4:3 title art). See ff7nx_nitpick.
     # BUILD 889: New Threat 2.0 (None unless it is on). See ff7nx_newthreat.
@@ -1470,6 +1488,9 @@ def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
             settings_by_mod[mod.filename] = ff7nx_nitpick.effective(
                 settings_by_mod.get(mod.filename, {}), clb=_clb,
                 manifest=mod.manifest)                        # BUILD 922
+            iro.ACTIVE_MOD_OPTIONS.setdefault(
+                ff7nx_nitpick.MOD_ID, {}).update(
+                    settings_by_mod[mod.filename])            # BUILD 926
 
             try:
                 ff7nx_nitpick.CURRENT = ff7nx_nitpick.plan_for(
@@ -2514,6 +2535,14 @@ def build_plan(mods, settings_by_mod, catalogs, log=lambda *_: None,
                ', '.join(sorted(os.path.basename(r)
                                 for r in plan.echo_kernel_skipped)[:6])
                or 'none'))
+    # BUILD 926: Nitpick's Cloud Knee Fix at 60 FPS
+    try:
+        ff7nx_nitpick.retime_knee_fix(
+            plan.archive_files.get('char.lgp', {}), mods, settings_by_mod,
+            os.path.join(nxpaths.ROOT, 'cache', '_nitpick_anim'),
+            read=runtime_read, log=log)
+    except Exception as exc:                                   # noqa: BLE001
+        log('! Nitpick Cloud Knee Fix: not brought to 60 FPS -- %s' % exc)
     _warn_frankenstein(plan, log)
     return plan
 
@@ -11590,6 +11619,14 @@ def _build_flevel(archive_path, chunks, field_files, romfs, log,
     bf_line = ff7nx_bridgefan.summarise(bf_stats)
     if bf_line:
         log(bf_line)
+    # BUILD 926. onna_5 (the Honey Bee Inn keyhole): the camera's invisible
+    # walker caught on furniture nobody can see. See ff7nx_keyholefloor.
+    kf_stats = ff7nx_keyholefloor.apply_to_flevel(
+        archive, payloads,
+        encode=lambda raw: _encode_field_cached(archive, raw), log=log)
+    kf_line = ff7nx_keyholefloor.summarise(kf_stats)
+    if kf_line:
+        log(kf_line)
 
     # ------------------------------------------ DEPTH-1 RESOLUTION LIFT
     # BUILD 618v: now really dead last among the page passes (see the note
@@ -12116,6 +12153,18 @@ def _emplace_movies(plan, romfs, sdout, dump, log, progress, produced):
             vanilla = vanilla_at.get((reldir, stem))
             music = (plan.movie_audio.get((stem, 'music')) or (None,))[0]
             voice = (plan.movie_audio.get((stem, 'voice')) or (None,))[0]
+            # BUILD 926: a movie the game loops is built without sound, as
+            # the game ships it (movies.LOOPING_STEMS). Dropping a layer
+            # already changes the key; the tag is only for a source that has
+            # sound of its own, so a silent one stays cached.
+            mute = False
+            if movie_convert.loop_mute_wanted(stem):
+                _mi = movie_convert.probe(src)
+                mute = bool(_mi and _mi['has_audio'])
+                if mute or music or voice:
+                    log('  %s: sound left out, because the game loops this '
+                        'movie' % stem)
+                music = voice = None
             # BUILD 759: the startup logo (ff7nx_sqlogo) follows the Movie fit
             # setting like every other movie, so it ships at Echo-S's own
             # resolution. BUILD 640d had forced it down to the 960x672 picture
@@ -12154,7 +12203,8 @@ def _emplace_movies(plan, romfs, sdout, dump, log, progress, produced):
                        colour,
                        movie_convert.audio_key_part(music, voice))
                     + ('|' + movie_convert.LOOP_CLOSE_TAG
-                       if movie_convert.loop_close_wanted(stem) else ''))
+                       if movie_convert.loop_close_wanted(stem) else '')
+                    + ('|' + movie_convert.LOOP_MUTE_TAG if mute else ''))
                 tag = stem if reldir == movie_convert.MOVIE_DIR else \
                     '%s.%s' % (reldir.replace('/', '_'), stem)
                 cached_file = os.path.join(cache, f'{tag}.{key}.mp4')
@@ -12191,7 +12241,7 @@ def _emplace_movies(plan, romfs, sdout, dump, log, progress, produced):
                            or abs(info['fps'] - target_fps) < 0.01)
                 if movie_convert.already_target(info, fit=fit_this, colour=colour) \
                         and info['has_audio'] and at_rate \
-                        and not music and not voice:
+                        and not music and not voice and not mute:
                     # BUILD 869: through a .part file, like convert(), so
                     # an interrupted copy is never reused as a cache hit
                     shutil.copyfile(src, cached_file + '.part')
@@ -12224,7 +12274,8 @@ def _emplace_movies(plan, romfs, sdout, dump, log, progress, produced):
                     r = movie_convert.convert(src, cached_file, vanilla=vanilla,
                                               quality=quality, target_fps=target_fps,
                                               fit=fit_this, colour=colour,
-                                              music=music, voice=voice, log=log)
+                                              music=music, voice=voice,
+                                              mute=mute, log=log)
                 finally:
                     _mv_lock.acquire()
                 took = time.time() - t0
@@ -14227,6 +14278,7 @@ MAIN_ONLY_ENV = frozenset((
     'SEVENTH_NX_CONDOR_MSG_Y',   # BUILD 575, ff7nx_condorpad.MSG_ENV
     'SEVENTH_NX_CONDOR_BUTTONS', # BUILD 575, ff7nx_condorpad.BUTTONS_ENV
     'SEVENTH_NX_CANIM60',        # BUILD 580, ff7nx_canim60.ENV
+    'SEVENTH_NX_PACKED_ROMFS',   # BUILD 926, ff7nx_packedromfs.ENV (reads sdout)
 ))
 
 # The modules those settings reach, by the same rule: each writes into
@@ -14237,6 +14289,7 @@ MAIN_ONLY_MODULES = frozenset((
     'ff7nx_uvwrap.py',           # BUILD 749: exefs/main only
     'ff7nx_cachegc.py',          # BUILD 754: deletes cache entries, writes no output
     'ff7nx_dockres.py',          # BUILD 761: exefs/main only
+    'ff7nx_packedromfs.py',      # BUILD 926: reads the finished sdout
     'ff7nx_titlemusic.py',       # BUILD 764: exefs/main + the exe's name bytes
     'ff7nx_echooverride.py',     # BUILD 899: exefs/main (+ loose music_ogg)
     'nxsettings.py',             # BUILD 756: picks setting values; they reach

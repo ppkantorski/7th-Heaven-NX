@@ -22,6 +22,11 @@ AFTER the mod's configs, so they only fill gaps: a later Cosmo version that
 maps del3's triangles itself would be replaced by ours only for these exact
 triangles, and SEVENTH_NX_NO_STEPS_EXTRA=1 removes them.
 
+BUILD 926. onna_5 (the Honey Bee Inn keyhole), hardware 2026-12-20: "when we
+are moving around the camera, its triggering walking sounds". The view there
+follows an invisible Cloud who really walks, and Cosmo gives the room wooden
+steps. Nobody is seen walking, so the whole room is routed to [0], silence.
+
 Licensed under GPLv3
 Copyright (c) 2026 ppkantorski
 """
@@ -37,6 +42,8 @@ WATER = {
                   + list(range(303, 333))),
 }
 
+SILENT = ('onna_5',)
+
 
 def disabled():
     return os.environ.get(OFF_ENV, '').strip().lower() in (
@@ -44,19 +51,21 @@ def disabled():
 
 
 def config_text(oggs=None):
-    """The extra routes as one config text, or '' when off or when the wade
-    set is not in the active sound pool."""
+    """The extra routes as one config text, or '' when off. The sea routes
+    are left out when the wade set is not in the active sound pool."""
     if disabled():
         return ''
+    out = ['# 7th Heaven NX additions (ff7nx_stepsextra)']
+    for field in SILENT:
+        out += ['[%s_159]' % field, 'sequential = [ 0 ]', '']
     if oggs is not None:
         have = {str(k) for k in (oggs.keys() if hasattr(oggs, 'keys')
                                  else oggs)}
         if not all(str(v) in have or any(str(h).endswith('%d.ogg' % v)
                                          or str(h) == '%d' % v for h in have)
                    for v in WADE):
-            return ''
+            return '\n'.join(out)
     seq = ', '.join(str(v) for v in WADE)
-    out = ['# 7th Heaven NX additions (ff7nx_stepsextra, BUILD 618s)']
     for field, tris in WATER.items():
         for t in tris:
             out.append('[%s_%d_159]' % (field, t))
@@ -66,7 +75,8 @@ def config_text(oggs=None):
 
 
 def summary():
-    return '  FIELD STEPS EXTRA (BUILD 618s): %s -> wading set %d-%d. %s=1 ' \
-           'disables.' % ('; '.join('%s %d sea triangles' % (f, len(t))
-                                    for f, t in WATER.items()),
-                          WADE[0], WADE[-1], OFF_ENV)
+    sea = '; '.join('%s %d sea triangles' % (f, len(t))
+                    for f, t in WATER.items())
+    return ('  FIELD STEPS EXTRA (BUILD 618s/926): %s -> wading set %d-%d; '
+            '%s -> silent (only the view moves there). %s=1 disables.'
+            % (sea, WADE[0], WADE[-1], ', '.join(SILENT), OFF_ENV))

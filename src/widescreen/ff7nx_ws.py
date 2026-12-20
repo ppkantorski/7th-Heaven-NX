@@ -445,6 +445,15 @@ HALF_WIDTH_43 = 160                 # the stock `#0xa0` immediates
 HALF_WIDTH_CAP = 53                 # FFNx's std::min cap; 160 + 53 = 213
 # BUILD 618e: fields whose camera never moves horizontally on PC.
 HPIN_FIELDS = ('fship_2', 'fship_22', 'fship_23', 'fship_24', 'fship_25')
+# BUILD 926: rooms seen through a full-screen mask that is fixed to the screen,
+# which keep the field's own horizontal range. onna_5 is the Honey Bee Inn
+# keyhole: layer 4 covers the whole 16:9 frame but for a hole 74 units wide, so
+# the edge of the art can never show, and the 16:9 clamp and camera fit only
+# took away the ends of the pan (-240..240 became -106..106: the bathtub on
+# the right was out of reach). At +/-240 the hole ends at 277; the art at 320.
+# Scan of all fields: no other one loses travel behind such a mask.
+MASKED_FIELDS = ('onna_5',)
+NO_MASK_RANGE_ENV = 'SEVENTH_NX_NO_MASK_RANGE'
 
 
 def half_width(range_size):
@@ -666,6 +675,25 @@ def preserve_diagonal_rail(before, plan, resolved, field_modes):
 # --------------------------------------------------------------------------
 # the plan
 # --------------------------------------------------------------------------
+def mask_overrides(before, current, env=None):
+    """{field: ((left, right), new_range)} for MASKED_FIELDS whose horizontal
+    range the 16:9 passes changed: back to the field's own (BUILD 926)."""
+    raw = (os.environ if env is None else env).get(NO_MASK_RANGE_ENV, '')
+    if raw.strip() == '1':
+        return {}
+    out = {}
+    for name in MASKED_FIELDS:
+        own, r = before.get(name), current.get(name)
+        if own is None or r is None:
+            continue
+        was = (int(r['left']), int(r['right']))
+        if was != (int(own['left']), int(own['right'])):
+            new = {k: int(r[k]) for k in W.RANGE_ORDER}
+            new['left'], new['right'] = int(own['left']), int(own['right'])
+            out[name] = (was, new)
+    return out
+
+
 def hpin_overrides(current, env=None):
     """{field: ((old_left, old_right), new_range)} for HPIN_FIELDS whose
     written horizontal range is not already exactly 320 units (BUILD 618e)."""
@@ -896,6 +924,12 @@ def apply_to_flevel(archive, payloads, config, movie_config=None,
                                               _new['left'], _new['right']))
         plan[_n] = _new
         stats['hpin'] = stats.get('hpin', 0) + 1
+
+    for _n, (_old, _new) in mask_overrides(before, _cur).items():
+        log('  widescreen: %s camera range %d..%d -> %d..%d (seen through a '
+            'keyhole: the original pan is kept)'
+            % (_n, _old[0], _old[1], _new['left'], _new['right']))
+        plan[_n] = _new
 
     # A rectangular art fit cannot describe the one diagonal camera rail.
     # Restore that rail from the field's own trigger envelope after every

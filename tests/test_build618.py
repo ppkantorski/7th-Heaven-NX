@@ -870,7 +870,8 @@ def test_stepsextra_del3_sea_routes():
     r = FD.parse_configs([base, t], _DUMP)
     assert r[('del3', None)] == (5110, 5111, 5112, 5113, 5114, 5115)
     assert r[('del3', 300)] == SE.WADE
-    assert SE.config_text({5130: 1}) == ''        # wade set missing -> off
+    # wade set missing -> no sea routes
+    assert 'del3' not in SE.config_text({5130: 1})
 
 
 def test_fxpcstatic_mrkt2_junbin5():

@@ -57,7 +57,7 @@ HERE = nxpaths.ROOT
 
 # Shown in the header, nearest the title. Single source of truth --
 # anything else that needs it should import this rather than repeat it.
-VERSION = '1.1.8'
+VERSION = '1.1.9'
 sys.path.insert(0, HERE)
 
 import build  # noqa: E402
@@ -1574,13 +1574,18 @@ def _compatibility_profile(mods, enabled, settings_by_mod, log):
     bad = []
     for mod in active:
         manifest = getattr(mod, 'manifest', None)
-        for required in getattr(manifest, 'compat_requires', ()):
-            if required not in by_id:
+        for rule in getattr(manifest, 'require_rules', ()):
+            target = by_id.get(rule.mod_id)
+            if target is None:
                 bad.append('%s requires mod ID %s, which is not enabled'
-                           % (mod.display_name, required))
-        for forbidden in getattr(manifest, 'compat_forbids', ()):
-            target = by_id.get(forbidden)
-            if target is not None:
+                           % (mod.display_name, rule.mod_id))
+            elif not rule.applies_to(target.manifest.version):  # BUILD 926
+                bad.append('%s requires %s%s; %s is installed'
+                           % (mod.display_name, target.display_name,
+                              rule.versions_text(), target.manifest.version))
+        for rule in getattr(manifest, 'forbid_rules', ()):
+            target = by_id.get(rule.mod_id)
+            if target is not None and rule.applies_to(target.manifest.version):
                 pair = tuple(sorted((mod.filename, target.filename)))
                 if pair not in {p[0] for p in bad if isinstance(p, tuple)}:
                     bad.append((pair, '%s forbids %s'
@@ -2544,6 +2549,22 @@ def _run_build_steps(mods, enabled, settings_by_mod, log, progress,
     except Exception as exc:                                    # noqa: BLE001
         changes = None
         log('  ! change list skipped: %s' % exc)
+
+    # BUILD 926: the same build as one image for Switch 2 (kaiHEN), opt-in.
+    # Last, from the finished sdout, which it only reads.
+    try:
+        import ff7nx_packedromfs
+        if produced and ff7nx_packedromfs.enabled():
+            progress(0, 0, 'Packing the Switch 2 RomFS')
+            ff7nx_packedromfs.build(
+                SDOUT_DIR, os.path.join(DUMP.root, 'romfs')
+                if DUMP is not None and DUMP.kind == 'dump' else None,
+                build.TITLE_ID, log)
+        elif os.path.isdir(os.path.join(HERE, ff7nx_packedromfs.OUT_NAME)):
+            log('note: %s/ is from an earlier build and was not updated'
+                % ff7nx_packedromfs.OUT_NAME)
+    except Exception as exc:                                    # noqa: BLE001
+        log('  ! packed RomFS skipped: %s' % exc)
 
     moved = [name for name, was in audio_before.items()
              if was != _audio_fingerprint().get(name)] if produced else []
@@ -3593,6 +3614,8 @@ def launch_ui():
     compact_var = tk.BooleanVar(value=bool(global_saved.get('compact_cache', False)))
     # BUILD 869: Storage > Write a changes folder (build.sdout_changes); off by default.
     changes_var = tk.BooleanVar(value=bool(global_saved.get('changes_folder', False)))
+    # BUILD 926: Storage > Switch 2 packed RomFS (ff7nx_packedromfs); off by default.
+    packed_var = tk.BooleanVar(value=bool(global_saved.get('packed_romfs', False)))
     # BUILD 914: Languages > HD backgrounds in the Spanish / French / German
     # field archives (ff7nx_langfields); off by default
     langf_vars = {c: tk.BooleanVar(value=bool(global_saved.get(
@@ -3882,6 +3905,14 @@ def launch_ui():
              'build. The changed files are copied, so it uses that much '
              'extra disk space. sdout/ is always the complete build either '
              'way.', False),
+            ('check', 'Switch 2 packed RomFS (kaiHEN)', packed_var, None,
+             'Only for a Switch 2 running kaiHEN, which cannot load a large '
+             'mod set as separate files. Also writes sdout_switch2/ beside '
+             'sdout/, with the whole game and your mods in one image; copy '
+             'its contents to the SD card instead of sdout/. Needs as much '
+             'free space as the game and the build together (about 15 GB '
+             'with the full mod list) and makes every build longer. Leave it '
+             'off for Switch 1 and Atmosphere.', False),
         ]),
         ('Voice', [
             ('combo', 'Dialogue loudness', voice_norm_var,
@@ -4596,7 +4627,7 @@ def launch_ui():
         ttk.Separator(table, orient='horizontal').grid(
             row=1, column=0, columnspan=6, sticky='ew', pady=(0, 4))
 
-        state = {'catalog': {}, 'busy': False, 'cancel': False,
+        state = {'catalog': {}, 'tested': {}, 'busy': False, 'cancel': False,
                  'installed': 0, 'jobs': []}
         msgs = queue.Queue()
         rows = {}
@@ -4697,11 +4728,17 @@ def launch_ui():
             w['latest'].configure(text=cat.version if cat else '—')
             w['size'].configure(text=size_text(cat.size) if cat else '')
             what = need(src)
+            # BUILD 926: the version this row would install, or has, is newer
+            # than the one tested with this program (data/tested_mods.json)
+            flag = (' (Untested)' if dl.is_untested(
+                cat.version if what else have,
+                state['tested'].get(src['id'])) else '')
             w['btn'].pack_forget()
             w['note'].pack_forget()
             if note is None and what and not state['busy']:
                 w['btn'].configure(
-                    text='Install' if what == 'download' else 'Update')
+                    text=('Install' if what == 'download' else 'Update')
+                    + flag)
                 w['btn'].command = lambda s=src: start([s])
                 w['btn'].pack(side='left')
                 return
@@ -4718,6 +4755,8 @@ def launch_ui():
                         'Not in the catalog' if state['catalog'] and not cat
                         else 'Up to date' if have and cat else
                         'Installed' if have else '')
+                if note not in ('', 'Queued', 'Not in the catalog'):
+                    note += flag
             w['note'].configure(text=note)
             w['note'].pack(side='left')
 
@@ -4745,7 +4784,9 @@ def launch_ui():
             try:
                 cat = dl.load_catalogs(
                     log=lambda s: msgs.put(('log', s)))
-                msgs.put(('catalog', cat))
+                tested = dl.load_tested(
+                    log=lambda s: msgs.put(('log', s)))
+                msgs.put(('catalog', (cat, tested)))
             except Exception as exc:                           # noqa: BLE001
                 msgs.put(('catalog_error', str(exc)))
 
@@ -4834,6 +4875,7 @@ def launch_ui():
                     if kind == 'log':
                         log_write('Install Mods: ' + p)
                     elif kind == 'catalog':
+                        p, state['tested'] = p
                         state['catalog'] = p
                         state['busy'] = False
                         gm_bar.stop()
@@ -5342,6 +5384,7 @@ def launch_ui():
                                  'lang_fields_fr': bool(langf_vars['fr'].get()),
                                  'lang_fields_de': bool(langf_vars['de'].get()),
                                  'changes_folder': bool(changes_var.get()),
+                                 'packed_romfs': bool(packed_var.get()),
                                  'limiter_fps': current_limiter_fps(),
                                  'widescreen': current_widescreen(),
                                  'field_buffer': current_field_buffer(),
@@ -5419,6 +5462,7 @@ def launch_ui():
     autosize_var.trace_add('write', save_settings_now)
     compact_var.trace_add('write', save_settings_now)
     changes_var.trace_add('write', save_settings_now)
+    packed_var.trace_add('write', save_settings_now)
     for _lv in langf_vars.values():            # BUILD 914
         _lv.trace_add('write', save_settings_now)
     force_en_var.trace_add('write', save_settings_now)   # BUILD 915
@@ -7268,6 +7312,8 @@ def launch_ui():
         os.environ['SEVENTH_NX_FORCE_ENGLISH'] = (
             '1' if force_en_var.get() else '0')        # BUILD 915
         os.environ[build.CHANGES_DIR_ENV] = '1' if changes_var.get() else '0'
+        os.environ['SEVENTH_NX_PACKED_ROMFS'] = (
+            '1' if packed_var.get() else '0')          # BUILD 926
         os.environ[build.LIMITER_FPS_ENV] = str(
             _needs_nso(current_limiter_fps(), 0))
         os.environ[build.ff7nx_ws.WIDESCREEN_ENV] = current_widescreen()
@@ -8156,6 +8202,9 @@ def main():
                 else '0'))
         os.environ.setdefault(build.CHANGES_DIR_ENV, (
                 '1' if saved.get('__global__', {}).get('changes_folder')
+                else '0'))
+        os.environ.setdefault('SEVENTH_NX_PACKED_ROMFS', (
+                '1' if saved.get('__global__', {}).get('packed_romfs')
                 else '0'))
         os.environ[build.LIMITER_FPS_ENV] = str(
                 saved.get('__global__', {}).get('limiter_fps', 0))

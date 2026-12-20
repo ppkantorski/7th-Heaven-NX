@@ -59,6 +59,10 @@ profile = {
     'gone': [f for f, _c in mo.manifest.folders if f.replace('\\', '/').lower()
              not in {g.replace('\\', '/').lower() for g, _d in mn.manifest.folders}],
     'hext': hext, 'removed': removed, 'added': added,
+    # BUILD 925: every HEXT file of the newer release by content, so a later
+    # release whose mod.xml changed but whose HEXT and folders did not (ESUI
+    # 2.970 after 2.9691) is matched by ff7nx_esui.compat() without a new pin.
+    'hext_files': {ln: sha for ln, (sha, _d) in sorted(hn.items())},
 }
 # BUILD 922: keep the profiles already generated (one per newer release)
 profiles = {}

@@ -4,6 +4,7 @@ Licensed under GPLv3
 Copyright (c) 2026 ppkantorski
 """
 
+import decimal
 import html
 import lzma
 import os
@@ -333,7 +334,9 @@ _ATTRS = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
 # of them, and every one was being applied unconditionally with a meaningless
 # synthesized On/Off toggle bolted onto it.
 _FOLDER = re.compile(
-    r'<(ModFolder|Conditional)\s+([^>]*?)(?:/>|>(.*?)</\1\s*>)', re.S)
+    # BUILD 926: a quoted value may hold a bare '>' (ActiveWhen="x >= 1")
+    r'<(ModFolder|Conditional)\s+((?:[^>"]|"[^"]*")*?)(?:/>|>(.*?)</\1\s*>)',
+    re.S)
 _ACTIVEWHEN = re.compile(r'<ActiveWhen\s*>(.*?)</ActiveWhen\s*>', re.S)
 _RUNTIMEVAR = re.compile(r'<RuntimeVar\s+([^>]*?)/?>')
 # BUILD 738. <FFNxConfig>: FFNx.toml keys 7th Heaven writes at launch, each
@@ -345,18 +348,84 @@ _ORDER_TAG = re.compile(r'<(Before|After)\b[^>]*>([^<]+)</\1\s*>', re.I)
 _COMPAT_REQUIRE = re.compile(r'<Require\s+([^>]*?)>', re.I)
 _FORBID = re.compile(r'<Forbid\s+([^>]*?)(?:/\s*>|>.*?</Forbid\s*>)',
                      re.I | re.S)
+# BUILD 926: mod text per app language (7th Heaven canary). The app is
+# English: an untagged element wins, then lang="en".
+_FIELD_EN = re.compile(r'<(\w+)\s+lang\s*=\s*"en(?:-\w+)?"\s*>([^<]*)</\1\s*>',
+                       re.I)
 _SETTING = re.compile(r'<Setting\b[^>]*>(.*?)</Setting\s*>', re.I | re.S)
 
 
-GAME_LANGUAGES = ('EN', 'ANY')   # BUILD 922: see _flatten_activewhen
+GAME_LANGUAGES = ('EN', 'ANY', '*')   # BUILD 922: see _flatten_activewhen
 # BUILD 922: the lowercase IDs of the mods enabled in the build being planned
 # (build.build_plan sets it), for <Mod> conditions. A mod's own settings may
 # add more under EXTRA_MODS_KEY (an integration that stands in for a mod).
 ACTIVE_MOD_IDS = set()
 EXTRA_MODS_KEY = '__extra_mods__'
+# BUILD 926: {lowercase mod ID: {option id: value}} of those mods, defaults
+# filled in (build.build_plan sets it), for <Option Mod="GUID"> conditions.
+ACTIVE_MOD_OPTIONS = {}
 
 
-def _flatten_activewhen(fragment):
+def version_parts(text):
+    """(1, 10) for '1.10', or None. 7th Heaven's ModVersionComparer: parts
+    are whole numbers, so 1.10 comes after 1.9 and 1.3b is unreadable."""
+    pieces = str(text or '').strip().replace(',', '.').split('.')
+    if not all(p.isascii() and p.isdigit() for p in pieces):
+        return None
+    parts = [int(p) for p in pieces]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()                       # 1, 1.0 and 1.00 are one version
+    return tuple(parts)
+
+
+class CompatRule:
+    """BUILD 926. One <Require>/<Forbid ModID="...">, with the versions of
+    the other mod it names: `Versions` (a list, compared as decimals) and
+    `MinVersion`/`MaxVersion` (inclusive; an unreadable bound is ignored)."""
+
+    def __init__(self, attrs):
+        self.mod_id = attrs.get('ModID', '').strip().lower()
+        self.listed = []
+        for v in attrs.get('Versions', '').split(','):
+            try:
+                self.listed.append(decimal.Decimal(v.strip()))
+            except decimal.InvalidOperation:
+                continue
+        self.low_text = attrs.get('MinVersion', '').strip()
+        self.high_text = attrs.get('MaxVersion', '').strip()
+        self.low = version_parts(self.low_text)
+        self.high = version_parts(self.high_text)
+
+    def applies_to(self, version):
+        """Is `version` of the other mod one this rule is about? A rule that
+        names no version is about all of them."""
+        ranged = self.low is not None or self.high is not None
+        if not self.listed and not ranged:
+            return True
+        try:
+            if decimal.Decimal(str(version).strip()
+                               .replace(',', '.')) in self.listed:
+                return True
+        except decimal.InvalidOperation:
+            pass
+        have = version_parts(version)
+        return (ranged and have is not None
+                and (self.low is None or have >= self.low)
+                and (self.high is None or have <= self.high))
+
+    def versions_text(self):
+        """' (1.3 or later)' for messages, '' when it names no version."""
+        out = [str(v) for v in self.listed]
+        if self.low is not None and self.high is not None:
+            out.append('%s to %s' % (self.low_text, self.high_text))
+        elif self.low is not None:
+            out.append('%s or later' % self.low_text)
+        elif self.high is not None:
+            out.append('%s or earlier' % self.high_text)
+        return ' (%s)' % ', '.join(out) if out else ''
+
+
+def _flatten_activewhen(fragment, unknown=None):
     """
     Turn the nested <ActiveWhen> form into the same flat expression string the
     attribute form uses, so there is exactly one condition grammar downstream.
@@ -367,6 +436,9 @@ def _flatten_activewhen(fragment):
     Returns None if the fragment contains something that cannot be decided at
     build time (a RuntimeVar), because "I could not evaluate this" and "this
     evaluated false" must not be the same answer.
+
+    BUILD 926: a condition tag this build does not know is added to the set
+    `unknown`, so the build log can name it.
     """
     import xml.etree.ElementTree as ET
     try:
@@ -376,7 +448,13 @@ def _flatten_activewhen(fragment):
 
     def walk(node):
         if node.tag == 'Option':
-            return (node.text or '').strip() or None
+            spec = (node.text or '').strip()
+            # BUILD 926: <Option Mod="GUID">Choice=2</Option> reads ANOTHER
+            # mod's option. `MODOPT(guid|spec)` is one token, like MOD().
+            other = (node.get('Mod') or '').strip().lower()
+            if other and spec:
+                return 'MODOPT(%s|%s)' % (other, spec)
+            return spec or None
         if node.tag in ('Or', 'And', 'ActiveWhen'):
             parts = [walk(c) for c in node]
             if not parts or any(p is None for p in parts):
@@ -416,6 +494,8 @@ def _flatten_activewhen(fragment):
             if len(kids) != 1 or kids[0] is None:
                 return None
             return 'NOT(%s)' % kids[0]
+        if unknown is not None and node.tag != 'RuntimeVar':
+            unknown.add(str(node.tag))
         return None                       # RuntimeVar, anything else
 
     return walk(root)
@@ -525,6 +605,9 @@ def _detail(head, tag):
     fold to one. '' when the tag is absent or blank (a lone space in <Link>
     is common)."""
     m = re.search(_DETAIL.format(tag), head, re.S)
+    if not m:                                            # BUILD 926
+        m = re.search(r'<%s\s+lang\s*=\s*"en(?:-\w+)?"\s*>(.*?)</%s\s*>'
+                      % (tag, tag), head, re.S | re.I)
     if not m:
         return ''
     text = re.sub(r'<!\[CDATA\[(.*?)\]\]>', r'\1', m.group(1), flags=re.S)
@@ -551,6 +634,8 @@ class Manifest:
         # "A-Pose Fix". BUILD 619.
         fields = {}
         for k, v in _FIELD.findall(head):
+            fields.setdefault(k, v)
+        for k, v in _FIELD_EN.findall(head):             # BUILD 926
             fields.setdefault(k, v)
         self.mod_id = fields.get('ID', '').strip().lower()
         # 7th Heaven mod IDs are GUIDs. A stray <ID> from a half-commented
@@ -587,6 +672,13 @@ class Manifest:
         self.order_after = list(dict.fromkeys(self.order_after))
 
         self.compat_requires = []
+        # BUILD 926: the same rules with the versions they name
+        self.require_rules = [r for r in (
+            CompatRule(dict(_ATTRS.findall(a)))
+            for a in _COMPAT_REQUIRE.findall(text)) if r.mod_id]
+        self.forbid_rules = [r for r in (
+            CompatRule(dict(_ATTRS.findall(a)))
+            for a in _FORBID.findall(text)) if r.mod_id]
         for attrs in _COMPAT_REQUIRE.findall(text):
             mod_id = dict(_ATTRS.findall(attrs)).get('ModID', '').strip().lower()
             if mod_id:
@@ -618,6 +710,8 @@ class Manifest:
         self.options = []
         for block in _CONFIG.findall(text):
             fields = dict(_FIELD.findall(block))
+            for k, v in _FIELD_EN.findall(block):        # BUILD 926
+                fields.setdefault(k, v)
             ident = fields.get('ID', '').strip()
             if not ident:
                 continue
@@ -674,6 +768,7 @@ class Manifest:
         # parse_runtime_condition). Evaluated by the caller,
         # which is the only party that has the exe.
         self.folder_conditions = {}
+        self.unknown_conditions = set()                  # BUILD 926
         for _tag, attrs, body in _FOLDER.findall(text):
             a = dict(_ATTRS.findall(attrs))
             if 'Folder' not in a:
@@ -681,12 +776,13 @@ class Manifest:
             folder = a['Folder'].replace('\\', os.sep)
             if _tag == 'Conditional':
                 self.conditional_folders.add(folder)
-            cond = a.get('ActiveWhen', '').strip()
+            cond = html.unescape(a.get('ActiveWhen', '')).strip()
             body = body or ''
             if not cond:
                 inner = _ACTIVEWHEN.search(body)
                 if inner:
-                    cond = _flatten_activewhen(inner.group(1)) or ''
+                    cond = _flatten_activewhen(
+                        inner.group(1), self.unknown_conditions) or ''
             rt = [dict(_ATTRS.findall(x)).get('Var')
                   for x in _RUNTIMEVAR.findall(body)]
             rt = sorted({v for v in rt if v})
@@ -811,7 +907,39 @@ class Manifest:
         return d
 
 
-_TERM = re.compile(r'^\s*(.+?)\s*(!=|=)\s*(\d+)\s*$')
+_TERM = re.compile(r'^\s*(.+?)\s*(<=|>=|!=|=|<|>)\s*(-?\d+)\s*$')
+
+# BUILD 926. 7th Heaven compares `literal OP setting` (ProfileItem.
+# IsConfigActive: `case 2: return val < conf.Value`, val being the number in
+# the condition), so `Choice < 3` is true for a Choice ABOVE 3. Its docs read
+# the other way; the code is what authors test against, so it is followed.
+_COMPARE = {
+    '=': lambda literal, have: literal == have,
+    '!=': lambda literal, have: literal != have,
+    '<': lambda literal, have: literal < have,
+    '>': lambda literal, have: literal > have,
+    '<=': lambda literal, have: literal <= have,
+    '>=': lambda literal, have: literal >= have,
+}
+
+
+def _setting(settings, ident):
+    """The value of option `ident` (exact, then without case), or None."""
+    current = settings.get(ident)
+    if current is None:
+        low = ident.lower()
+        current = next((v for k, v in settings.items()
+                        if k.lower() == low), None)
+    return current
+
+
+def _compare(op, literal, have):
+    if isinstance(have, str):             # an old saved profile
+        try:
+            have = int(have.strip())
+        except ValueError:
+            return op == '!='
+    return _COMPARE[op](literal, have)
 
 
 def _split_top(text, sep):
@@ -872,6 +1000,15 @@ def evaluate(condition, settings):
         guid = text[4:-1].strip().lower()  # BUILD 922: <Mod>
         extra = {str(g).lower() for g in (settings or {}).get(EXTRA_MODS_KEY, ())}
         return guid in ACTIVE_MOD_IDS or guid in extra
+    if text.startswith('MODOPT(') and text.endswith(')') \
+            and '(' not in text[7:]:      # BUILD 926: <Option Mod="GUID">
+        guid, _, spec = text[7:-1].partition('|')
+        theirs = ACTIVE_MOD_OPTIONS.get(guid.strip().lower())
+        m = _TERM.match(spec)
+        if theirs is None or not m:
+            return False                  # that mod is not enabled
+        have = _setting(theirs, m.group(1).strip())
+        return have is not None and _compare(m.group(2), int(m.group(3)), have)
     if text.startswith('NOT(') and text.endswith(')') \
             and _unwrap(text[3:]) != text[3:]:
         return not evaluate(text[4:-1], settings)
@@ -898,7 +1035,7 @@ def evaluate(condition, settings):
                 break
     if current is None:
         return False
-    return current != value if op == '!=' else current == value
+    return _compare(op, value, current)
 
 
 # --------------------------------------------------------------------------

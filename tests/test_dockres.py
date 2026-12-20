@@ -119,17 +119,9 @@ class Patch(unittest.TestCase):
         self.assertTrue(got[8].startswith('b.ne '))
         self.assertEqual(_dis(self.img, int(got[8].split('#')[1], 16)),
                          ['b CreateLayer@plt'])
-        self.assertEqual(got[9:21], [
-            'adrp x16, #0x12ce000', 'ldr x16, [x16, #0xc40]',
-            'mov w17, #0xb2d4', 'movk w17, #0x10, lsl #16',
-            'sub x16, x16, x17', 'ldr x17, [x16]', 'mov x9, #0xc3ff',
-            'movk x9, #0xd100, lsl #16', 'movk x9, #0x4ff4, lsl #32',
-            'movk x9, #0xa901, lsl #48', 'cmp x17, x9', got[20]])
-        self.assertTrue(got[20].startswith('b.ne '))
-        self.assertEqual(_dis(self.img, int(got[20].split('#')[1], 16)),
-                         ['b CreateLayer@plt'])
-        self.assertEqual(got[21:], ['mov w2, #0x780', 'mov w3, #0x438',
-                                    'br x16'])
+        # BUILD 926: the rest of the cave is run, not read -- see Switch2
+        self.assertEqual(got[9:11], ['adrp x16, #0x12ce000',
+                                     'ldr x16, [x16, #0xc40]'])
 
     def test_getters_and_factor(self):
         self.assertEqual(_dis(self.img, _target(self.img, D.GET_W)), [
@@ -159,18 +151,200 @@ class Always(unittest.TestCase):
             import nxmap
             img = nxmap.Main(out).img
             got = _dis(img, _target(img, D.LAYER_SITE))
-            self.assertEqual(got[:11], [
-                'adrp x16, #0x12ce000', 'ldr x16, [x16, #0xc40]',
-                'mov w17, #0xb2d4', 'movk w17, #0x10, lsl #16',
-                'sub x16, x16, x17', 'ldr x17, [x16]', 'mov x9, #0xc3ff',
-                'movk x9, #0xd100, lsl #16', 'movk x9, #0x4ff4, lsl #32',
-                'movk x9, #0xa901, lsl #48', 'cmp x17, x9'])
-            self.assertEqual(_dis(img, int(got[11].split('#')[1], 16)),
-                             ['b CreateLayer@plt'])
-            self.assertEqual(got[12:], ['mov w2, #0x780', 'mov w3, #0x438',
-                                        'br x16'])
+            self.assertEqual(got[:2], ['adrp x16, #0x12ce000',
+                                       'ldr x16, [x16, #0xc40]'])
+            self.assertFalse([x for x in got if x.startswith('bl ')])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class Fault(Exception):
+    """A read of an address nothing is mapped at: the game crashes."""
+
+
+def _run(img, regs, mem, mode=1):
+    """Run the layer cave. `mem` = {run-time address: 64-bit value}, reads
+    of exefs/main's own slots included. -> ('stock' | target, regs)."""
+    from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+    cs = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    r = {'x%d' % i: 0xDEAD0000 + i for i in range(31)}
+    r.update(regs, sp=0x7000000000)
+    stack, flags, pc = {}, None, _target(img, D.LAYER_SITE)
+
+    def val(x):
+        x = x.strip()
+        if x.startswith('#'):
+            return int(x[1:], 0)
+        if x in ('xzr', 'wzr'):
+            return 0
+        return r['x' + x[1:]] & 0xFFFFFFFF if x[0] == 'w' else r[x]
+
+    def load(a, n):
+        if a in stack:
+            return stack[a]
+        base = a & ~7
+        if base not in mem:
+            raise Fault(hex(a))
+        return (mem[base] >> (8 * (a - base))) & ((1 << (8 * n)) - 1)
+    for _ in range(300):
+        i = next(cs.disasm(img[pc:pc + 4], pc))
+        m, ops = i.mnemonic, i.op_str
+        a = [x.strip() for x in ops.replace('[', '').replace(']', '')
+             .replace('!', '').split(',')]
+        nxt = pc + 4
+        if m == 'b':
+            nxt = val(a[0])
+            if nxt == 0x11524E0:
+                return 'stock', r
+        elif m in ('b.eq', 'b.ne'):
+            if flags == (m == 'b.eq'):
+                nxt = val(a[0])
+        elif m == 'br':
+            return r[a[0]], r
+        elif m == 'bl':
+            r.update({'x%d' % k: 0xBAD0000 + k for k in range(18)})
+            r['x0'] = mode
+        elif m == 'stp':
+            if len(a) == 4 and '!' in ops:
+                r['sp'] += val(a[3])
+                at = r['sp']
+            else:
+                at = r['sp'] + val(a[3])
+            stack[at], stack[at + 8] = r[a[0]], r[a[1]]
+        elif m == 'ldp':
+            at = r['sp'] + (0 if '],' in ops else val(a[3]))
+            r[a[0]], r[a[1]] = stack[at], stack[at + 8]
+            if '],' in ops:
+                r['sp'] += val(a[3])
+        elif m in ('adrp', 'mov'):
+            r['x' + a[0][1:]] = val(a[1]) if a[1] != 'sp' else r['sp']
+        elif m == 'movk':
+            sh = int(a[2].split('#')[1]) if len(a) > 2 else 0
+            k = 'x' + a[0][1:]
+            r[k] = (r[k] & ~(0xFFFF << sh)) | (val(a[1]) << sh)
+        elif m == 'ldr':
+            n = 8 if a[0][0] == 'x' else 4
+            r['x' + a[0][1:]] = load(r[a[1]] + (val(a[2]) if len(a) > 2 else 0), n)
+        elif m in ('add', 'sub'):
+            v = val(a[2]) * (1 if m == 'add' else -1)
+            r[a[0]] = (val(a[1]) + v) & (1 << 64) - 1
+        elif m == 'cmp':
+            flags = val(a[0]) == val(a[1])
+        else:
+            raise AssertionError('not emulated: %s %s' % (m, ops))
+        pc = nxt
+    raise AssertionError('did not end')
+
+
+@need_dump
+class Switch2(unittest.TestCase):
+    """BUILD 926, issue 4. The cave run with each console's modules in place.
+    Reading anything that is not mapped there raises Fault."""
+    SDK_AT, COMPAT_AT = 0x5000000000, 0x6000000000
+
+    @classmethod
+    def setUpClass(cls):
+        import nxmap
+        cls.tmp = tempfile.mkdtemp()
+        cls.img = {}
+        for every in (False, True):
+            out = os.path.join(cls.tmp, 'main%d' % every)
+            assert D.apply_to_nso(MAIN, out, SDK, (1920, 1080), every=every)
+            cls.img[every] = nxmap.Main(out).img
+        main = bytes(nxmap.Main(MAIN).img)
+        sdk = D._load_nso(SDK)
+        cls.S = S = D.defined_symbols(sdk)
+        g = D.glob_dat_slots(main)
+        cls.a, cls.b = g['longjmp'][0], g['_ZNSt12length_errorD1Ev'][0]
+        cls.odd = D._plt_got(main, D.imports(MAIN)[D.SYM_ODD])
+        t = S[D.SYM_CREATE_WH]
+        cls.sdk_code = {cls.SDK_AT + t: struct.unpack_from('<Q', sdk, t)[0]}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def go(self, mem, every=True, mode=1):
+        where, r = _run(self.img[every], {'x0': 0x111, 'x1': 0x222}, mem, mode)
+        self.assertEqual((r['x0'], r['x1'], r['sp']),
+                         (0x111, 0x222, 0x7000000000))
+        if where != 'stock':
+            self.assertEqual((r['x2'], r['x3']), (1920, 1080))
+        return where
+
+    def switch1(self, odd):
+        return dict(self.sdk_code, **{}) | {
+            self.a: self.SDK_AT + self.S['longjmp'],
+            self.b: self.SDK_AT + self.S['_ZNSt12length_errorD1Ev'],
+            self.odd: odd}
+
+    def switch2(self, word=D.COMPAT_WORD):
+        f = self.COMPAT_AT + 0x25D9E0
+        at = f + D.COMPAT_DELTA + D.COMPAT_OFF
+        return {self.a: 0x6100001230, self.b: 0x6200004560, self.odd: f,
+                at & ~7: word << (8 * (at & 7))}
+
+    def test_switch_1_never_uses_the_lazy_slot(self):
+        """761b: a PLT slot did not hold the function on Switch 1. Whatever
+        is in this one, the result is the sdk's CreateLayer."""
+        want = self.SDK_AT + self.S[D.SYM_CREATE_WH]
+        for odd in (0, 0x1150E80, self.SDK_AT + self.S[D.SYM_ODD]):
+            for every in (True, False):
+                self.assertEqual(self.go(self.switch1(odd), every), want)
+        self.assertEqual(self.go(self.switch1(0), False, mode=0), 'stock')
+
+    def test_switch_2_gets_nncompats_overload(self):
+        want = self.COMPAT_AT + 0x25D9E0 + D.COMPAT_DELTA
+        self.assertEqual(self.go(self.switch2()), want)
+        self.assertEqual(self.go(self.switch2(), False), want)
+        self.assertEqual(self.go(self.switch2(), False, mode=0), 'stock')
+
+    def test_another_switch_2_firmware_stays_at_720p(self):
+        self.assertEqual(self.go(self.switch2(0xD503201F)), 'stock')
+
+    def test_a_different_sdk_still_falls_back(self):
+        mem = self.switch1(0)
+        for k in self.sdk_code:
+            mem[k] ^= 1
+        self.assertEqual(self.go(mem), 'stock')
+
+    def test_without_room_switch_1_keeps_1080p(self):
+        import nxmap
+        from ff7nx_cave import NoRoom
+        real = D.build_patches
+        logs = []
+
+        def full(*a):
+            if a[-1] is not None:
+                raise NoRoom('full')
+            return real(*a)
+        D.build_patches = full
+        try:
+            out = os.path.join(self.tmp, 'full')
+            self.assertTrue(D.apply_to_nso(MAIN, out, SDK, (1920, 1080),
+                                           logs.append))
+        finally:
+            D.build_patches = real
+        self.assertTrue([x for x in logs if 'Switch 1 only' in x])
+        self.assertEqual(_run(nxmap.Main(out).img, {}, self.switch1(0))[0],
+                         self.SDK_AT + self.S[D.SYM_CREATE_WH])
+
+    def test_the_v118_cave_faulted_on_switch_2(self):
+        """The model reproduces the report."""
+        import nxmap
+        real = D.build_patches
+        D.build_patches = lambda *a: real(*a[:-1])           # no witness
+        try:
+            out = os.path.join(self.tmp, 'old')
+            self.assertTrue(D.apply_to_nso(MAIN, out, SDK, (1920, 1080),
+                                           every=True))
+        finally:
+            D.build_patches = real
+        img = nxmap.Main(out).img
+        with self.assertRaises(Fault):
+            _run(img, {}, self.switch2())
+        self.assertEqual(_run(img, {}, self.switch1(0))[0],
+                         self.SDK_AT + self.S[D.SYM_CREATE_WH])
 
 
 if __name__ == '__main__':

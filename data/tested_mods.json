@@ -1,0 +1,78 @@
+{
+ "_comment": "The newest version of each supported mod that was tested with 7th Heaven NX. Install Mods reads this file from the main branch and marks a newer version (Untested). Written by tools/mark_tested.py; if you edit it by hand, also set \"updated\" to now (UTC).",
+ "updated": "2026-12-20T08:25:55Z",
+ "mods": {
+  "2e4c6623-97b9-4d5c-b2f3-b4f24f06a911": {
+   "name": "[Tsunamods] Cosmo Memory",
+   "version": "1.22"
+  },
+  "8c1020f8-562c-4a1e-87ab-dd328c0aa567": {
+   "name": "[Tsunamods] Wizard Staff",
+   "version": "1.78"
+  },
+  "7ac77aef-8732-4e9a-8321-bec5c016456c": {
+   "name": "Nitpick",
+   "version": "2.02"
+  },
+  "2b49d831-6556-41df-9ddb-d1a6e937f548": {
+   "name": "[Tsunamods] Enhanced Stock UI",
+   "version": "2.9701"
+  },
+  "09e81530-3f09-46b9-831b-df431b8f319c": {
+   "name": "[Tsunamods] Echo-S",
+   "version": "1.25"
+  },
+  "4309613f-d6b3-4e0a-a5c7-6af71da34d7d": {
+   "name": "Cosmos FMV (30 fps)",
+   "version": "1.11"
+  },
+  "22b8d4ec-603f-46cd-9a70-20f2fcd7aea4": {
+   "name": "[Tsunamods] Idle Animations - 60fps",
+   "version": "2.3"
+  },
+  "c0d1e191-a251-465d-8a3c-a3be5366d849": {
+   "name": "60/30 FPS Gameplay",
+   "version": "1.16"
+  },
+  "3b25060c-c60e-426e-ac46-f85479e983e5": {
+   "name": "Ninostyle Chibi Fixes and Additions",
+   "version": "2.7"
+  },
+  "2b25060c-c60e-426e-ac46-f85439e903e3": {
+   "name": "NinoStyle Battle Models",
+   "version": "26.1219"
+  },
+  "c33191b1-439d-4536-9c70-cc5f6957dfa2": {
+   "name": "[Tsunamods] Avalanche Arisen Battle Scenes",
+   "version": "1.0"
+  },
+  "d9f9ff17-666c-4b5f-8292-4835888a1358": {
+   "name": "AxlRose's Blender v1",
+   "version": "1.0"
+  },
+  "2b25060c-c60e-426e-ac46-f85439e903e2": {
+   "name": "NinoStyle Chibi Field Models",
+   "version": "26.1219"
+  },
+  "7c6a0289-ae89-411d-836a-531e78938401": {
+   "name": "Cosmos Limit Break",
+   "version": "1.61"
+  },
+  "ed5a8c57-56bf-4cf1-acfa-8e5347f27463": {
+   "name": "[Tsunamods] Arranged Soundtrack",
+   "version": "1.25"
+  },
+  "50000000-5555-ff75-5775-720000000004": {
+   "name": "[Tsunamods] SYW Unified Minigame Textures",
+   "version": "1.04"
+  },
+  "50000000-5555-ff75-5775-700000000003": {
+   "name": "[Tsunamods] SYW Unified Spells Textures",
+   "version": "1.03"
+  },
+  "1970dd4b-cd94-410e-a3af-f9c7086c6699": {
+   "name": "Cosmos Gaia",
+   "version": "1.02"
+  }
+ }
+}

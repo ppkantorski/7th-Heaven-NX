@@ -104,3 +104,145 @@ def test_ultima_world_skeleton_draws_its_neck(tmp_path):
     other.write_bytes(b':SKELETON diaweap_sk\r\n3 EEC1 EEC1 EEC2\r\n')
     files['dyb.hrc'] = (str(other), None)
     assert N.fix_world_files(files, str(tmp_path / 'c'))['dyb.hrc'] == files['dyb.hrc']
+
+
+# ---------------------------------------------------------------- BUILD 925
+SYW = N.SYW_FIELD_ID
+CLB = N.CLB_ID
+
+
+def _man(clb_folders):
+    """Nitpick's truck fix as 1.84 (SYW only) or 2.01 (SYW + CLB) declare it."""
+    if not clb_folders:
+        return NS(folders=[('field_map_truck\\Midgar5_Truck_Fix_SYW',
+                            "(NITPICK-BGMD8_2 = 1 AND MOD(%s))" % SYW)], options=[],
+                  folder_conditions={})
+    return NS(folders=[
+        ('field_map_truck\\Midgar5_Truck_Fix_SYW',
+         '(NITPICK-BGMD8_2 = 1 AND MOD(%s) AND NOT(MOD(%s)))' % (SYW, CLB)),
+        ('field_map_truck\\Midgar5_Truck_Fix_CLB',
+         '(NITPICK-BGMD8_2 = 1 AND MOD(%s) AND NOT(MOD(%s)))' % (CLB, SYW))],
+        options=[], folder_conditions={})
+
+
+def _folders(man, active, clb):
+    import iro
+    keep = iro.ACTIVE_MOD_IDS
+    try:
+        iro.ACTIVE_MOD_IDS = set(active)
+        eff = N.effective({'NITPICK-BGMD8_2': 1}, clb=clb, manifest=man)
+        return [f.split('\\')[-1] for f in iro.active_folders(man, eff)]
+    finally:
+        iro.ACTIVE_MOD_IDS = keep
+
+
+def test_925_background_fixes_survive_cosmos_on_2_01():
+    """2.01 gates SYW pages on 'Cosmos off' and CLB pages on 'SYW off':
+    counting SYW as present with Cosmos on switched both off."""
+    assert N.has_clb_folders(_man(True)) and not N.has_clb_folders(_man(False))
+    assert _folders(_man(True), {N.MOD_ID, CLB}, True) == ['Midgar5_Truck_Fix_CLB']
+    assert _folders(_man(True), {N.MOD_ID}, False) == ['Midgar5_Truck_Fix_SYW']
+    # 1.84: unchanged -- SYW's pages, with or without Cosmos
+    assert _folders(_man(False), {N.MOD_ID, CLB}, True) == ['Midgar5_Truck_Fix_SYW']
+    assert _folders(_man(False), {N.MOD_ID}, False) == ['Midgar5_Truck_Fix_SYW']
+
+
+def test_925_sywu_fixes_need_their_mod():
+    import iro
+    keep = iro.ACTIVE_MOD_IDS
+    spell, battle = N.SYWU_REQUIRES['SYWU-SPELL'][0], N.SYWU_REQUIRES['SYWU-BATTLE'][0]
+    try:
+        iro.ACTIVE_MOD_IDS = {N.MOD_ID, spell}
+        eff = N.effective({'SYWU-SPELL': 1, 'SYWU-BATTLE': 1})
+        assert eff['SYWU-SPELL'] == 1 and eff['SYWU-BATTLE'] == 0
+        iro.ACTIVE_MOD_IDS = {N.MOD_ID, battle}
+        eff = N.effective({'SYWU-SPELL': 1, 'SYWU-BATTLE': 1})
+        assert eff['SYWU-SPELL'] == 0 and eff['SYWU-BATTLE'] == 1
+    finally:
+        iro.ACTIVE_MOD_IDS = keep
+    assert N.locked_option(NIT, 'SYWU-BATTLE', active={N.MOD_ID})
+    assert N.locked_value(NIT, 'SYWU-BATTLE', active={N.MOD_ID}) == 0
+    assert N.locked_option(NIT, 'SYWU-SPELL', active={N.MOD_ID, spell}) is None
+    assert N.locked_value(NIT, 'SYWU-SPELL', active={N.MOD_ID, spell}) is None
+    # the caller does not know the mods: nothing extra is locked
+    assert N.locked_option(NIT, 'SYWU-BATTLE') is None
+
+
+def test_925_cloud_knee_fix_off_with_chibi():
+    import iro
+    chibi = N.CONFLICTS['CLOUD-KNEE-FIX'][0]
+    keep = iro.ACTIVE_MOD_IDS
+    try:
+        iro.ACTIVE_MOD_IDS = {N.MOD_ID, chibi}
+        assert N.effective({'CLOUD-KNEE-FIX': 1})['CLOUD-KNEE-FIX'] == 0
+        iro.ACTIVE_MOD_IDS = {N.MOD_ID}
+        assert N.effective({'CLOUD-KNEE-FIX': 1})['CLOUD-KNEE-FIX'] == 1
+    finally:
+        iro.ACTIVE_MOD_IDS = keep
+    assert 'Chibi' in N.locked_option(NIT, 'CLOUD-KNEE-FIX', active={chibi})
+    assert N.locked_option(NIT, 'CLOUD-KNEE-FIX', active=set()) is None
+
+
+def test_925_spell_files_go_to_the_higher_priority_mod():
+    import build
+    syw, nit = NS(filename='syw.iro'), NS(filename='Nitpick.iro')
+    files = [   # build order: later = higher priority
+        ('FF7SYWU\\Base\\magic\\ff7\\data\\battle\\blue\\sflea\\flea_3_00.dds', 'a', syw),
+        ('FF7SYWU\\Base\\magic\\ff7\\data\\battle\\blue\\sflea\\flea_4_00.dds', 'b', syw),
+        ('battle_spell_fix\\Base\\magic\\ff7\\data\\battle\\blue\\sflea\\flea_4_00.dds', 'c', nit),
+    ]
+    out = build.spell_dds_by_priority(files)
+    assert [f for _r, f, _m in out] == ['a', 'c']
+    # the other order: SYW above Nitpick keeps SYW's
+    out = build.spell_dds_by_priority([files[2], files[0], files[1]])
+    assert sorted(f for _r, f, _m in out) == ['a', 'b']
+    # one mod's own duplicates are never dropped against each other
+    same = [('x\\magic\\a\\k_00.dds', '1', syw), ('y\\magic\\a\\k_00.dds', '2', syw)]
+    assert len(build.spell_dds_by_priority(same)) == 2
+
+
+def test_926_ultima_title_survives_the_psx_gate():
+    """2.02: `ff7_psx_mode = 0 AND NITPICK-TITLE = 1`."""
+    import iro
+    st = N.effective({'NITPICK-TITLE': 1})
+    assert iro.evaluate('(ff7_psx_mode = 0 AND NITPICK-TITLE = 1)', st)
+    assert not iro.evaluate('(ff7_psx_mode = 1 AND NITPICK-TITLE = 1)', st)
+
+
+def test_926_battle_backgrounds_need_syw_battle():
+    syw = N.SYWU_REQUIRES['NITPICK-BATTLEBG'][0]
+    assert N.locked_value(NIT, 'NITPICK-BATTLEBG', active={N.MOD_ID}) == 0
+    assert N.locked_option(NIT, 'NITPICK-BATTLEBG', active={syw}) is None
+
+
+def _anim(rows):
+    import struct
+    return (struct.pack('<3I', 1, len(rows), (len(rows[0]) - 6) // 3)
+            + bytes(24) + b''.join(struct.pack('<%df' % len(r), *r) for r in rows))
+
+
+def test_926_knee_fix_animations_at_60_fps(tmp_path):
+    import struct
+    rows = [[350, 0, 0, 350, 2, 0, 10, 0, 0], [10, 0, 0, 10, 4, 0, 350, 0, 0]]
+    raw = _anim([[float(x) for x in r] for r in rows])
+    out = N.double_frames(raw)
+    assert N._anim_shape(out) == (3, 9)
+    mid = struct.unpack_from('<9f', out, 36 + 36)
+    assert mid[0] % 360 == 0 and mid[6] % 360 == 0       # the short way round
+    assert mid[3:5] == (180.0, 3.0)                      # positions: plain
+    knee = tmp_path / 'Field_Model_Cloud' / 'char.lgp'
+    knee.mkdir(parents=True)
+    (knee / 'a.a').write_bytes(raw)
+    (knee / 'one.a').write_bytes(_anim([[0.0] * 9]))
+    fps = tmp_path / 'fps.a'
+
+    def run(frames, on=True):
+        fps.write_bytes(_anim([[0.0] * 9] * frames))
+        mod = NS(filename='f', manifest=NS(mod_id=N.FPS_MOD_ID),
+                 files_for=lambda *a, **k: [('FieldAnimation/char/A.A', str(fps), '')])
+        bucket = {'a.a': (str(knee / 'a.a'), NIT), 'one.a': (str(knee / 'one.a'), NIT)}
+        return N.retime_knee_fix(bucket, [mod] if on else [], {},
+                                 str(tmp_path / 'c')), bucket
+    n, bucket = run(3)
+    assert n == 1 and open(bucket['a.a'][0], 'rb').read() == out
+    assert run(2)[0] == 0 and run(3, on=False)[0] == 0   # 30 FPS, or no mod

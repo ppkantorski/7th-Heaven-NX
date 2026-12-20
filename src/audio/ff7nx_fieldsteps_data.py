@@ -192,7 +192,8 @@ def prepare(entries, texts, oggs, archive_path, cache_dir=None):
     channel-safe slot; field and world modes cannot run together.
     """
     routes = parse_configs(texts, archive_path)
-    if not routes:
+    # only silent routes: no mod supplies field steps, so there is no bridge
+    if all(values == (0,) for values in routes.values()):
         return None
     if entries[PHYSICAL_SLOT - 1].empty:
         raise ValueError('field footsteps require world slot %d to be reserved'
